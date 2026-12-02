@@ -282,11 +282,15 @@ def lti_launch():
                                message='Your teacher has not chosen the H5P content for this activity yet.')
     if not may_use_content(content_id, platform['id']):
         abort(403, 'This content belongs to another organisation.')
-    return render_player(launch_id, content_id)
+    return render_player(launch_id, content_id,
+                         teacher_can_edit=is_instructor and store.content_owner(content_id) == platform['id'])
 
 
-def render_player(launch_id, content_id):
-    return render_template('player.html', launch_id=launch_id, content_id=content_id,
+def render_player(launch_id, content_id, teacher_can_edit=False):
+    # A teacher who opens an activity gets an Edit button above the content. LMSes without Deep Linking
+    # (e.g. aNewSpring) offer no other way to the editor. Only content of the teacher's own LMS, like /lti/editor.
+    edit_url = url_for('open_editor', launch=launch_id, content=content_id) if teacher_can_edit else None
+    return render_template('player.html', launch_id=launch_id, content_id=content_id, edit_url=edit_url,
                            player_src=player_src(content_id), csrf=sign('score', launch_id))
 
 

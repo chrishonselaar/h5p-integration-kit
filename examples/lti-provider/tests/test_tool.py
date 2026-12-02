@@ -156,6 +156,25 @@ def test_player_carries_a_play_pass_for_its_content(world):
     assert valid and p['contentId'] == 'c-a' and 0 < p['exp'] - tool.time.time() <= 24 * 3600
 
 
+def player_for(launch_id, content_id, teacher_can_edit):
+    with tool.app.test_request_context():
+        return tool.render_player(launch_id, content_id, teacher_can_edit=teacher_can_edit)
+
+
+def test_teacher_player_has_edit_button_for_own_content(world):
+    html = player_for(world['teacher_a'], 'c-a', True)
+    assert 'Edit this content' in html and f"/lti/editor?launch={world['teacher_a']}&amp;content=c-a" in html
+    # the button leads to the editor, which still checks the launch and the owner itself
+    r = client_for(world['teacher_a']).get(f"/lti/editor?launch={world['teacher_a']}&content=c-a")
+    assert r.status_code in (302, 303)
+    assert client_for(world['teacher_a']).get(f"/lti/editor?launch={world['teacher_a']}&content=c-b").status_code == 403
+
+
+def test_student_player_has_no_edit_button(world):
+    html = player_for(world['student_a'], 'c-a', False)
+    assert 'Edit this content' not in html and 'h5pSaved' not in html
+
+
 def test_player_without_secret_has_no_pass(world, monkeypatch):
     monkeypatch.setattr(tool, 'H5P_TOOL_SECRET', '')
     html = client_for(world['teacher_a']).get(f"/lti/preview/c-a?launch={world['teacher_a']}").get_data(as_text=True)

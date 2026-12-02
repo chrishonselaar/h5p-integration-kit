@@ -33,6 +33,7 @@ ul.items li.new { background: color-mix(in srgb, var(--ok) 10%, transparent); pa
 .badge { font-size: 12px; color: var(--ok); font-weight: 600; margin-left: 6px; }
 .player { position: fixed; inset: 0; display: flex; flex-direction: column; }
 .player .bar { padding: 8px 16px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.player .bar.teacher { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 16px; }
 .player iframe { flex: 1; width: 100%; border: 0; }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }

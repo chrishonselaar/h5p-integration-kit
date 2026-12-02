@@ -17,6 +17,10 @@ LMSes without Deep Linking or Dynamic Registration work too. The admin registers
 without content gets the content list, which shows a line like `h5p_content_id=…` under each
 item; pasted into the activity's custom parameters, it sets the content.
 
+A teacher who opens an activity that has content sees it as students do, with a bar above it and an
+*Edit this content* button (for content of their own LMS). After saving in the editor window, the
+content reloads; students get the new version at once.
+
 Every connected LMS (a *platform*) is a separate tenant. Its teachers see and edit only the
 content made from that platform.
 

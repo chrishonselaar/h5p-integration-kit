@@ -2,8 +2,29 @@
 {% block body %}
 <div class="player">
   {% if preview %}<div class="bar">Preview. Your answers here do not count as a grade.</div>{% endif %}
+  {% if edit_url %}
+  <div class="bar teacher">
+    <span id="teacher-note">Only teachers see this bar. Students see the content below.</span>
+    <a class="button small" href="{{ edit_url }}" target="h5p-editor" onclick="return openEditor(this.href)">Edit this content</a>
+  </div>
+  {% endif %}
   <iframe src="{{ player_src }}" title="H5P content" allow="fullscreen; autoplay"></iframe>
 </div>
+{% if edit_url %}
+<script>
+  // The editor opens in its own window; after a save it calls h5pSaved() here, and the content reloads.
+  function openEditor(url) {
+    var w = window.open(url, 'h5p-editor', 'width=1200,height=850');
+    return !w;   // fall back to a normal link if the window was blocked
+  }
+  window.h5pSaved = function (contentId) {
+    if (!contentId) return;
+    var frame = document.querySelector('.player iframe');
+    frame.src = frame.src;
+    document.getElementById('teacher-note').textContent = 'Saved. Students now see this version.';
+  };
+</script>
+{% endif %}
 {% if not preview %}
 <script>
   // The H5P player (another origin) posts its xAPI results to this page; the tool sends the
