@@ -123,7 +123,9 @@ LMS ──(OIDC login, signed launch)──▶ /lti/login, /lti/launch
 - **Tenants.** The `contents` table records which platform owns which content. The picker,
   preview, editor and Deep Linking only show or accept that platform's content. Content that
   belongs to no platform (e.g. imported by the H5P server admin) can be played, and given to a
-  platform with `flask --app app assign-content <content_id> <platform_id>`.
+  platform with `flask --app app assign-content <content_id> <platform_id>`. The content list then shows the
+  date the content was made on the H5P server, not the date it was assigned; run the command again to
+  refresh title and date.
 - **Content per activity.** Without Deep Linking, only a teacher launch from the activity itself
   can set its content (`/lti/activity-content`, form token bound to the launch, content of the
   teacher's own LMS). The key is platform + deployment + resource link, so the same activity id

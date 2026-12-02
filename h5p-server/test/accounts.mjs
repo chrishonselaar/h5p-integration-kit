@@ -100,6 +100,7 @@ check('account GET /new -> 200 editor', (await req('/new', A)).status === 200);
 check('account GET content-type cache -> 200', (await req('/h5p/ajax?action=content-type-cache', A)).status === 200);
 check('player stays public', (await req(`/play/${adminItem}`)).status === 200);
 const meta = await (await fetch(`${BASE}/api/content/${adminItem}`, { headers: ADMIN })).json();
+check('GET /api/content/<id> says when the item was made', !Number.isNaN(Date.parse(meta.created)) && Date.parse(meta.created) <= Date.now());
 const main = meta.preloadedDependencies.find((d) => d.machineName === meta.mainLibrary);
 const content = await (await fetch(`${BASE}/h5p/content/${adminItem}/content.json`)).json();
 const pre = await req(`/new?library=${encodeURIComponent(`${main.machineName} ${main.majorVersion}.${main.minorVersion}`)}`, A);

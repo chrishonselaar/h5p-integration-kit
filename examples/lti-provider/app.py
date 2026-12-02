@@ -732,15 +732,26 @@ def add_platform_command(issuer, client_id, deployment_id, auth_login_url, auth_
     click.echo(f'Platform {platform_id} saved.')
 
 
+def utc_naive(iso):
+    """An ISO date from the H5P server as naive UTC (how the store keeps dates), or None."""
+    try:
+        moment = datetime.fromisoformat(iso.replace('Z', '+00:00'))
+    except (AttributeError, ValueError):
+        return None
+    return moment.astimezone(timezone.utc).replace(tzinfo=None) if moment.tzinfo else moment
+
+
 @app.cli.command('assign-content')
 @click.argument('content_id')
 @click.argument('platform_id', type=int)
 def assign_content_command(content_id, platform_id):
-    """Give existing H5P content (e.g. imported by the admin) to a platform."""
+    """Give existing H5P content (e.g. imported by the admin) to a platform. Run it again for content the
+    platform already has to refresh its title and date."""
     headers = {'Authorization': f'Bearer {H5P_API_TOKEN}'} if H5P_API_TOKEN else {}
     response = requests.get(f'{H5P_SERVER}/api/content/{content_id}', headers=headers, timeout=15)
     response.raise_for_status()
-    if not store.claim_content(content_id, platform_id, response.json().get('title'), 'admin'):
+    meta = response.json()
+    if not store.claim_content(content_id, platform_id, meta.get('title'), 'admin', created_at=utc_naive(meta.get('created'))):
         raise click.ClickException('That content belongs to another platform.')
     click.echo(f'Content {content_id} now belongs to platform {platform_id}.')
 

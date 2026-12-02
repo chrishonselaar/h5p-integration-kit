@@ -188,17 +188,20 @@ def purge_older_than(days):
 
 # --- Content ownership ----------------------------------------------------------
 
-def claim_content(content_id, platform_id, title, created_by):
-    """Record that a platform owns content. Content already owned by another platform is refused."""
+def claim_content(content_id, platform_id, title, created_by, created_at=None):
+    """Record that a platform owns content. Content already owned by another platform is refused.
+    created_at: when the content was made on the H5P server (naive UTC), for content made before it was
+    assigned; without it a new row gets the current time."""
+    dated = {'created_at': created_at} if created_at else {}
     with engine.begin() as conn:
         owner = _row(conn.execute(select(contents).where(contents.c.content_id == content_id)))
         if owner and owner['platform_id'] != platform_id:
             return False
         if owner:
-            conn.execute(update(contents).where(contents.c.content_id == content_id).values(title=title))
+            conn.execute(update(contents).where(contents.c.content_id == content_id).values(title=title, **dated))
         else:
             conn.execute(insert(contents).values(
-                content_id=content_id, platform_id=platform_id, title=title, created_by=created_by))
+                content_id=content_id, platform_id=platform_id, title=title, created_by=created_by, **dated))
         return True
 
 

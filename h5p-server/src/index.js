@@ -874,11 +874,23 @@ app.get('/api/content/:contentId', async (req, res) => {
             req.params.contentId,
             createUser(req)
         );
-        res.json({ id: req.params.contentId, ...metadata });
+        res.json({ id: req.params.contentId, ...metadata, created: await contentCreated(req.params.contentId) });
     } catch (error) {
         res.status(404).json({ error: 'Content not found' });
     }
 });
+
+// When content was made on this server: its folder's birth time (where the file system keeps one), else the
+// last change. h5p.json has no date. Lets an LMS tool show the real date instead of when it was assigned.
+async function contentCreated(contentId) {
+    if (!/^[\w-]+$/.test(contentId)) return null;
+    try {
+        const stat = await fs.stat(path.join(contentPath, contentId));
+        return (stat.birthtimeMs > 0 ? stat.birthtime : stat.mtime).toISOString();
+    } catch {
+        return null;
+    }
+}
 
 // Delete content
 app.delete('/api/content/:contentId', async (req, res) => {

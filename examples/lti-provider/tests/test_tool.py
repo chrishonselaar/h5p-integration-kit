@@ -10,6 +10,7 @@ test client's session as if the LMS had launched them.
 """
 
 import base64
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -337,6 +338,9 @@ class FakeResponse:
     def json(self):
         return self.data
 
+    def raise_for_status(self):
+        pass
+
 
 MANUAL = {'issuer': 'https://lms-c.example', 'client_id': 'client-c', 'deployment_id': 'dep-1',
           'auth_login_url': 'https://lms-c.example/auth', 'auth_token_url': 'https://lms-c.example/token',
@@ -395,3 +399,19 @@ def test_registration_form_checks_its_values(world, registration):
     assert bad_keys.status_code == 400 and 'Public Keyset URL does not return' in bad_keys.get_data(as_text=True)
     assert not store.find_platform('https://lms-c.example', 'client-d')
     assert not store.find_platform('https://lms-c.example', 'client-e')
+
+
+def test_assign_content_keeps_the_date_the_content_was_made(world, monkeypatch):
+    monkeypatch.setattr(tool.requests, 'get', lambda url, headers=None, timeout=None: FakeResponse(
+        {'title': 'Old lesson', 'created': '2026-10-26T14:38:36.886Z'}))
+    runner = tool.app.test_cli_runner()
+    assert runner.invoke(args=['assign-content', 'old-1', '1']).exit_code == 0
+    [row] = [c for c in store.platform_contents(1) if c['content_id'] == 'old-1']
+    assert row['created_at'] == datetime(2026, 10, 26, 14, 38, 36, 886000)
+    # Run again for content the platform already has: title and date are refreshed, the owner stays
+    monkeypatch.setattr(tool.requests, 'get', lambda url, headers=None, timeout=None: FakeResponse(
+        {'title': 'Old lesson, renamed', 'created': '2026-10-25T09:00:00+02:00'}))
+    assert runner.invoke(args=['assign-content', 'old-1', '1']).exit_code == 0
+    [row] = [c for c in store.platform_contents(1) if c['content_id'] == 'old-1']
+    assert (row['title'], row['created_at']) == ('Old lesson, renamed', datetime(2026, 10, 25, 7, 0))
+    assert runner.invoke(args=['assign-content', 'old-1', '2']).exit_code != 0   # another platform: refused
