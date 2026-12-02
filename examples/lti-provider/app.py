@@ -38,6 +38,7 @@ from pylti1p3.deployment import Deployment
 from pylti1p3.grade import Grade
 from pylti1p3.lineitem import LineItem
 from pylti1p3.registration import Registration
+from pylti1p3.roles import DesignerRole, StaffRole, TeacherRole
 from pylti1p3.service_connector import ServiceConnector
 from pylti1p3.tool_config.abstract import ToolConfAbstract
 
@@ -212,6 +213,31 @@ def current_launch(launch_id, instructor=False):
     return launch
 
 
+def is_teacher(data):
+    """Teachers, staff and course designers (LTI role ContentDeveloper) may pick and edit content."""
+    return any(role(data).check() for role in (TeacherRole, StaffRole, DesignerRole))
+
+
+def custom_content_id(data):
+    """The content set in the activity's custom parameters (h5p_content_id=...), or ''."""
+    return str((data.get(CLAIM + 'custom') or {}).get('h5p_content_id', '')).strip()
+
+
+def content_for_launch(data, platform_id):
+    """
+    Which content a launch shows: the activity's custom parameter if set (Deep Linking puts it there),
+    otherwise the content a teacher chose for this activity in the tool (LMSes without Deep Linking).
+    """
+    resource_link_id = (data.get(CLAIM + 'resource_link') or {}).get('id')
+    return custom_content_id(data) or (resource_link_id and store.activity_content(
+        platform_id, data.get(CLAIM + 'deployment_id'), resource_link_id)) or ''
+
+
+def launch_data(launch_id):
+    return FlaskMessageLaunch.from_cache(launch_id, FlaskRequest(), tool_conf,
+                                         launch_data_storage=launch_storage()).get_launch_data()
+
+
 def may_use_content(content_id, platform_id):
     """Content belongs to this platform, or to no platform yet (added by the H5P server admin)."""
     owner = store.content_owner(content_id)
@@ -256,9 +282,8 @@ def lti_launch():
     aud = data.get('aud')
     client_id = data.get('azp') or (aud[0] if isinstance(aud, list) else aud)
     platform = store.find_platform(data['iss'], client_id)
-    is_instructor = message_launch.check_teacher_access() or message_launch.check_staff_access()
-    custom = data.get(CLAIM + 'custom', {}) or {}
-    content_id = str(custom.get('h5p_content_id', '')).strip()
+    is_instructor = is_teacher(data)
+    content_id = content_for_launch(data, platform['id'])
     ags_claim = data.get('https://purl.imsglobal.org/spec/lti-ags/claim/endpoint')
 
     store.save_launch(
@@ -282,16 +307,38 @@ def lti_launch():
                                message='Your teacher has not chosen the H5P content for this activity yet.')
     if not may_use_content(content_id, platform['id']):
         abort(403, 'This content belongs to another organisation.')
-    return render_player(launch_id, content_id,
-                         teacher_can_edit=is_instructor and store.content_owner(content_id) == platform['id'])
+    return render_activity(store.get_launch(launch_id), data)
 
 
-def render_player(launch_id, content_id, teacher_can_edit=False):
-    # A teacher who opens an activity gets an Edit button above the content. LMSes without Deep Linking
-    # (e.g. aNewSpring) offer no other way to the editor. Only content of the teacher's own LMS, like /lti/editor.
+@app.route('/lti/activity')
+def activity():
+    """The activity's content, shown again after a teacher chose it in the tool."""
+    launch = current_launch(request.args.get('launch'))
+    if not launch['h5p_content_id']:
+        return redirect(url_for('picker', launch=launch['launch_id'])) if launch['is_instructor'] else \
+            render_template('message.html', title='Not ready yet',
+                            message='Your teacher has not chosen the H5P content for this activity yet.')
+    return render_activity(launch, launch_data(launch['launch_id']) if launch['is_instructor'] else {})
+
+
+def render_activity(launch, data):
+    """
+    The player. A teacher gets a bar above the content: Edit (content of their own LMS, as /lti/editor
+    allows) and Choose other content (unless a custom parameter fixes the content). LMSes without Deep
+    Linking, e.g. aNewSpring, offer no other way to the editor or the content list.
+    """
+    content_id = launch['h5p_content_id']
+    teacher = bool(launch['is_instructor'])
+    return render_player(launch['launch_id'], content_id,
+                         teacher_can_edit=teacher and store.content_owner(content_id) == launch['platform_id'],
+                         teacher_can_choose=teacher and bool(launch['resource_link_id']) and not custom_content_id(data))
+
+
+def render_player(launch_id, content_id, teacher_can_edit=False, teacher_can_choose=False):
     edit_url = url_for('open_editor', launch=launch_id, content=content_id) if teacher_can_edit else None
+    choose_url = url_for('picker', launch=launch_id) if teacher_can_choose else None
     return render_template('player.html', launch_id=launch_id, content_id=content_id, edit_url=edit_url,
-                           player_src=player_src(content_id), csrf=sign('score', launch_id))
+                           choose_url=choose_url, player_src=player_src(content_id), csrf=sign('score', launch_id))
 
 
 @app.route('/.well-known/jwks.json')
@@ -309,8 +356,12 @@ def picker():
     launch = current_launch(request.args.get('launch'), instructor=True)
     message_launch = FlaskMessageLaunch.from_cache(launch['launch_id'], FlaskRequest(), tool_conf,
                                                    launch_data_storage=launch_storage())
-    return render_template('picker.html', launch_id=launch['launch_id'],
-                           deep_link=message_launch.is_deep_link_launch(),
+    deep_link = message_launch.is_deep_link_launch()
+    return render_template('picker.html', launch_id=launch['launch_id'], deep_link=deep_link,
+                           # without Deep Linking, "Use this" links the content to this activity in the tool
+                           for_activity=not deep_link and bool(launch['resource_link_id'])
+                           and not custom_content_id(message_launch.get_launch_data()),
+                           current_id=launch['h5p_content_id'],
                            contents=store.platform_contents(launch['platform_id']),
                            new_id=request.args.get('new'),
                            csrf=sign('picker', launch['launch_id']))
@@ -338,6 +389,25 @@ def deep_link_select():
         .set_custom_params({'h5p_content_id': content_id}) \
         .set_lineitem(LineItem().set_score_maximum(100).set_label(title).set_tag('h5p'))
     return message_launch.get_deep_link().output_response_form([resource])
+
+
+@app.route('/lti/activity-content', methods=['POST'])
+def use_for_activity():
+    """Without Deep Linking: remember the chosen content for this activity; everyone who opens it gets it."""
+    launch = current_launch(request.form.get('launch'), instructor=True)
+    if not hmac.compare_digest(request.form.get('csrf', ''), sign('picker', launch['launch_id'])):
+        abort(403, 'The form expired. Reload the page.')
+    if not launch['resource_link_id']:
+        abort(400, 'This launch did not come from an activity. Open the activity in your course.')
+    if custom_content_id(launch_data(launch['launch_id'])):
+        abort(400, "This activity's custom parameter h5p_content_id sets its content. Change it there.")
+    content_id = request.form.get('content_id', '')
+    if store.content_owner(content_id) != launch['platform_id']:
+        abort(403, 'This content does not belong to your organisation.')
+    store.set_activity_content(launch['platform_id'], launch['deployment_id'], launch['resource_link_id'],
+                               content_id, launch['user_id'])
+    store.set_launch_content(launch['launch_id'], content_id)
+    return redirect(url_for('activity', launch=launch['launch_id']))
 
 
 @app.route('/lti/preview/<content_id>')

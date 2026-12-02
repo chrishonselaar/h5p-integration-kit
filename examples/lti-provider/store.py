@@ -75,6 +75,18 @@ contents = Table(
     Column('created_at', DateTime, server_default=func.now()),
 )
 
+# Which content an activity shows, for LMSes without Deep Linking: a teacher opens the activity and picks
+# the content in the tool. The key is the activity's resource link, unique within an LMS deployment.
+activity_contents = Table(
+    'activity_contents', metadata,
+    Column('platform_id', Integer, ForeignKey('platforms.id'), primary_key=True),
+    Column('deployment_id', String(255), primary_key=True),
+    Column('resource_link_id', String(255), primary_key=True),
+    Column('content_id', String(64), nullable=False),
+    Column('set_by', String(255)),
+    Column('set_at', DateTime, server_default=func.now()),
+)
+
 cache = Table(
     'cache', metadata,
     Column('key', String(255), primary_key=True),
@@ -200,6 +212,33 @@ def content_owner(content_id):
     with engine.connect() as conn:
         row = _row(conn.execute(select(contents.c.platform_id).where(contents.c.content_id == content_id)))
     return row['platform_id'] if row else None
+
+
+# --- Content of an activity (without Deep Linking) ---------------------------------
+
+def activity_content(platform_id, deployment_id, resource_link_id):
+    """The content a teacher chose for this activity in the tool, or None."""
+    t = activity_contents
+    query = select(t.c.content_id).where((t.c.platform_id == platform_id) & (t.c.deployment_id == (deployment_id or ''))
+                                         & (t.c.resource_link_id == resource_link_id))
+    with engine.connect() as conn:
+        row = _row(conn.execute(query))
+    return row['content_id'] if row else None
+
+
+def set_activity_content(platform_id, deployment_id, resource_link_id, content_id, set_by):
+    t = activity_contents
+    key = (t.c.platform_id == platform_id) & (t.c.deployment_id == (deployment_id or '')) \
+        & (t.c.resource_link_id == resource_link_id)
+    with engine.begin() as conn:
+        conn.execute(delete(t).where(key))
+        conn.execute(insert(t).values(platform_id=platform_id, deployment_id=deployment_id or '',
+                                      resource_link_id=resource_link_id, content_id=content_id, set_by=set_by))
+
+
+def set_launch_content(launch_id, content_id):
+    with engine.begin() as conn:
+        conn.execute(update(launches).where(launches.c.launch_id == launch_id).values(h5p_content_id=content_id))
 
 
 # --- Cache for pylti1p3 ---------------------------------------------------------

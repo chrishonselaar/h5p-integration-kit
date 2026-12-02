@@ -2,10 +2,13 @@
 {% block body %}
 <div class="player">
   {% if preview %}<div class="bar">Preview. Your answers here do not count as a grade.</div>{% endif %}
-  {% if edit_url %}
+  {% if edit_url or choose_url %}
   <div class="bar teacher">
     <span id="teacher-note">Only teachers see this bar. Students see the content below.</span>
-    <a class="button small" href="{{ edit_url }}" target="h5p-editor" onclick="return openEditor(this.href)">Edit this content</a>
+    <span class="actions">
+      {% if choose_url %}<a class="button small" href="{{ choose_url }}">Choose other content</a>{% endif %}
+      {% if edit_url %}<a class="button small" href="{{ edit_url }}" target="h5p-editor" onclick="return openEditor(this.href)">Edit this content</a>{% endif %}
+    </span>
   </div>
   {% endif %}
   <iframe src="{{ player_src }}" title="H5P content" allow="fullscreen; autoplay"></iframe>

@@ -13,13 +13,19 @@ What each person does:
 | Student | Opens the activity and plays the content; the score lands in the gradebook | Resource link launch, Assignment and Grade Services (AGS) |
 
 LMSes without Deep Linking or Dynamic Registration work too. The admin registers the tool by hand
-(`flask --app app add-platform`, values from `/lti/config`). A teacher who opens an activity
-without content gets the content list, which shows a line like `h5p_content_id=…` under each
-item; pasted into the activity's custom parameters, it sets the content.
+(`flask --app app add-platform`, values from `/lti/config`). Without Deep Linking the teacher adds
+an activity with just the tool's launch URL and opens it. It has no content yet, so the teacher gets
+the content list: *Use this* on an item, or *Create new content*. The tool remembers that content for
+this activity (its LTI resource link) in the `activity_contents` table, and everyone who opens the
+activity gets it. Course designers (LTI role `ContentDeveloper`) count as teachers.
 
-A teacher who opens an activity that has content sees it as students do, with a bar above it and an
-*Edit this content* button (for content of their own LMS). After saving in the editor window, the
-content reloads; students get the new version at once.
+A teacher who opens an activity that has content sees it as students do, with a bar above it:
+*Edit this content* (for content of their own LMS) and *Choose other content*. After saving in the
+editor window, the content reloads; students get the new version at once.
+
+A custom parameter `h5p_content_id=…` in the activity always decides its content (Deep Linking
+sets one). The content list shows that line under each item, for LMSes that copy activities into
+courses as new activities: the tool would see each copy as a new activity without content.
 
 Every connected LMS (a *platform*) is a separate tenant. Its teachers see and edit only the
 content made from that platform.
@@ -110,6 +116,10 @@ LMS ──(OIDC login, signed launch)──▶ /lti/login, /lti/launch
   preview, editor and Deep Linking only show or accept that platform's content. Content that
   belongs to no platform (e.g. imported by the H5P server admin) can be played, and given to a
   platform with `flask --app app assign-content <content_id> <platform_id>`.
+- **Content per activity.** Without Deep Linking, only a teacher launch from the activity itself
+  can set its content (`/lti/activity-content`, form token bound to the launch, content of the
+  teacher's own LMS). The key is platform + deployment + resource link, so the same activity id
+  in another LMS is another activity.
 - **Sessions.** The LMS shows the tool in an iframe on another site, so the session cookie is
   `SameSite=None; Secure`. That needs https (or `localhost`) in the browser.
 
@@ -120,7 +130,8 @@ LMS ──(OIDC login, signed launch)──▶ /lti/login, /lti/launch
 | `/lti/register` | Dynamic Registration (LMS admin) |
 | `/lti/login`, `/lti/launch` | OIDC login and launch (the LMS) |
 | `/.well-known/jwks.json` | The tool's public key (the LMS checks grade and Deep Linking messages with it) |
-| `/lti/picker`, `/lti/deep-link`, `/lti/preview/<id>`, `/lti/editor`, `/lti/editor/done` | Teachers, within a launch |
+| `/lti/picker`, `/lti/deep-link`, `/lti/activity-content`, `/lti/preview/<id>`, `/lti/editor`, `/lti/editor/done` | Teachers, within a launch |
+| `/lti/activity` | The activity's content again (after a teacher chose it), within a launch |
 | `/lti/score` | The player page, within a launch |
 | `/lti/config` | Values for registering by hand |
 | `/health` | Monitoring |

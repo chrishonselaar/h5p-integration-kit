@@ -70,8 +70,9 @@ def test_picker_shows_only_own_content(world):
     assert 'Quiz of A' in page and 'Quiz of B' not in page
 
 
-def test_picker_without_deep_linking_shows_custom_parameter(world):
-    # An LMS without Deep Linking: the teacher pastes h5p_content_id into the custom parameters.
+def test_picker_without_deep_linking_links_content_to_the_activity(world):
+    # An LMS without Deep Linking: "Use this" links the content to this activity in the tool; the
+    # custom parameter line stays available for LMSes that copy activities into courses.
     launch_id = 'lti1p3-launch-teacher_a_plain'
     store.save_launch(launch_id=launch_id, platform_id=world['a'], deployment_id='1', user_id='teacher_a',
                       resource_link_id='rl-plain', h5p_content_id=None, is_instructor=1, ags_claim=None)
@@ -79,7 +80,7 @@ def test_picker_without_deep_linking_shows_custom_parameter(world):
     store.DbCache().set(launch_id, {'iss': platform['issuer'], 'aud': platform['client_id']})
     page = client_for(launch_id).get(f'/lti/picker?launch={launch_id}').get_data(as_text=True)
     assert 'h5p_content_id=c-a' in page and 'c-b' not in page
-    assert 'Use this' not in page
+    assert 'action="/lti/activity-content"' in page and 'action="/lti/deep-link"' not in page
 
 
 def test_launch_not_in_session_is_refused(world):
@@ -244,3 +245,84 @@ def test_purge_keeps_recent_launches(world):
     assert store.get_launch(world['student_a']) == before
     deleted_launches, _ = store.purge_older_than(-1)   # everything is "older" than tomorrow
     assert deleted_launches >= 4 and store.get_launch(world['student_a']) is None
+
+
+# --- Content per activity, for LMSes without Deep Linking --------------------------
+
+RL = 'https://purl.imsglobal.org/spec/lti/claim/'
+
+
+def activity_launch(world, name, platform, instructor, resource_link, custom=None):
+    """A resource link launch (no Deep Linking) from activity `resource_link`, without content yet."""
+    launch_id = f'lti1p3-launch-{name}'
+    store.save_launch(launch_id=launch_id, platform_id=world[platform], deployment_id='1', user_id=name,
+                      resource_link_id=resource_link, h5p_content_id=custom, is_instructor=instructor, ags_claim=None)
+    p = store.get_platform(world[platform])
+    store.DbCache().set(launch_id, {'iss': p['issuer'], 'aud': p['client_id'],
+                                    RL + 'resource_link': {'id': resource_link}, RL + 'deployment_id': '1',
+                                    **({RL + 'custom': {'h5p_content_id': custom}} if custom else {})})
+    return launch_id
+
+
+def use(client, launch_id, content_id, csrf=None):
+    return client.post('/lti/activity-content', data={'launch': launch_id, 'content_id': content_id,
+                                                      'csrf': csrf or tool.sign('picker', launch_id)})
+
+
+def test_teacher_chooses_content_for_an_activity(world):
+    t = activity_launch(world, 'act-teacher', 'a', 1, 'act-1')
+    c = client_for(t)
+    page = c.get(f'/lti/picker?launch={t}').get_data(as_text=True)
+    assert 'action="/lti/activity-content"' in page and 'Quiz of A' in page and 'Quiz of B' not in page
+    r = use(c, t, 'c-a')
+    assert r.status_code == 302 and r.headers['Location'].endswith(f'/lti/activity?launch={t}')
+    assert store.activity_content(world['a'], '1', 'act-1') == 'c-a'
+    player = c.get(f'/lti/activity?launch={t}').get_data(as_text=True)
+    assert '/play/c-a' in player and 'Edit this content' in player and 'Choose other content' in player
+    # the teacher's own launch now scores for that content
+    assert store.get_launch(t)['h5p_content_id'] == 'c-a'
+
+
+def test_later_launches_of_the_activity_get_its_content(world):
+    store.set_activity_content(world['a'], '1', 'act-2', 'c-a', 'teacher')
+    data = {RL + 'resource_link': {'id': 'act-2'}, RL + 'deployment_id': '1'}
+    assert tool.content_for_launch(data, world['a']) == 'c-a'
+    # the same activity id in another LMS or deployment is another activity
+    assert tool.content_for_launch(data, world['b']) == ''
+    assert tool.content_for_launch({**data, RL + 'deployment_id': '2'}, world['a']) == ''
+    # a custom parameter always wins
+    assert tool.content_for_launch({**data, RL + 'custom': {'h5p_content_id': 'c-x'}}, world['a']) == 'c-x'
+
+
+def test_choosing_for_an_activity_is_guarded(world):
+    t = activity_launch(world, 'act-teacher-3', 'a', 1, 'act-3')
+    c = client_for(t)
+    assert use(c, t, 'c-b').status_code == 403                 # another LMS's content
+    assert use(c, t, 'unknown').status_code == 403             # content no LMS owns
+    assert use(c, t, 'c-a', csrf='x').status_code == 403       # no valid form token
+    s = activity_launch(world, 'act-student-3', 'a', 0, 'act-3')
+    assert use(client_for(s), s, 'c-a').status_code == 403     # students
+    assert store.activity_content(world['a'], '1', 'act-3') is None
+
+
+def test_custom_parameter_activity_offers_no_choice(world):
+    t = activity_launch(world, 'act-teacher-4', 'a', 1, 'act-4', custom='c-a')
+    c = client_for(t)
+    assert use(c, t, 'c-a').status_code == 400
+    player = c.get(f'/lti/activity?launch={t}').get_data(as_text=True)
+    assert 'Edit this content' in player and 'Choose other content' not in player
+
+
+def test_student_without_content_waits(world):
+    s = activity_launch(world, 'act-student-5', 'a', 0, 'act-5')
+    page = client_for(s).get(f'/lti/activity?launch={s}').get_data(as_text=True)
+    assert 'Not ready yet' in page and 'Choose other content' not in page
+
+
+def test_designers_count_as_teachers():
+    roles = RL + 'roles'
+    lis = 'http://purl.imsglobal.org/vocab/lis/v2/'
+    assert tool.is_teacher({roles: [lis + 'membership#ContentDeveloper']})
+    assert tool.is_teacher({roles: [lis + 'membership#Instructor']})
+    assert tool.is_teacher({roles: [lis + 'institution/person#Staff']})
+    assert not tool.is_teacher({roles: [lis + 'membership#Learner']})
