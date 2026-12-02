@@ -1,24 +1,17 @@
 {% extends 'base.html' %}
-{% block title %}Connect your LMS{% endblock %}
+{% block title %}{{ title }}{% endblock %}
 {% block content %}
-<h1>Connect your LMS to {{ tool_name }}</h1>
-<p class="lead">For the administrator of your LMS. After this, teachers add H5P content to their courses as an
-  activity, and students' scores go to the gradebook.</p>
+<h1>{{ title }}</h1>
+<p class="lead">{{ intro }}</p>
 
-<h2>Does your LMS have Dynamic Registration?</h2>
-<p>Moodle 4.1 or later, Canvas and Brightspace do. Paste this registration URL in your LMS and you are done:</p>
-<p><code>{{ registration_url }}</code></p>
-<p class="meta">Moodle: <em>Site administration → Plugins → Activity modules → External tool → Manage tools</em>, paste
-  the URL under <em>Tool URL</em>, choose <em>Add LTI Advantage</em>, then <em>Activate</em> the new tool.</p>
-
-<h2>No Dynamic Registration? Two steps</h2>
-<p><strong>1. In your LMS,</strong> add an LTI 1.3 tool and paste these addresses. Your LMS may name the fields slightly
-  differently.</p>
+<h2>1. In your LMS: add the tool</h2>
+<p>Add an LTI 1.3 tool and paste these addresses. Your LMS may name the fields slightly differently.</p>
 <table>
   {% for label, value in addresses %}<tr><th>{{ label }}</th><td><code>{{ value }}</code></td></tr>{% endfor %}
 </table>
 
-<p><strong>2. Your LMS then shows six values of its own.</strong> Copy them here and click <em>Connect</em>.</p>
+<h2>2. Here: the values your LMS shows</h2>
+<p>After saving, your LMS shows six values of its own. Copy them here and click <em>Connect</em>.</p>
 {% if errors %}<div class="errors" role="alert"><strong>Not connected yet:</strong>
   <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
 <form method="post" class="register">
@@ -29,4 +22,9 @@
   {% endfor %}
   <button class="button primary" type="submit">Connect</button>
 </form>
+
+<p class="meta dynamic">Does your LMS support LTI Dynamic Registration (Moodle 4.1 or later, Canvas, Brightspace)? Then
+  skip both steps: paste <code>{{ registration_url }}</code> in your LMS as the registration URL. In Moodle:
+  <em>Site administration → Plugins → Activity modules → External tool → Manage tools</em>, paste it under
+  <em>Tool URL</em>, choose <em>Add LTI Advantage</em>, then <em>Activate</em> the new tool.</p>
 {% endblock %}

@@ -61,6 +61,13 @@ LTI_REGISTRATION_KEY = os.environ.get('LTI_REGISTRATION_KEY', '')
 # The name teachers see in the LMS's activity chooser. Not plain "H5P": Moodle has a core activity
 # with that name.
 LTI_TOOL_NAME = os.environ.get('LTI_TOOL_NAME', 'H5P (hosted)')
+# The registration page's heading and first paragraph, for the LMS admin who opens the registration link.
+# Say what the admin connects to and why (e.g. "Connect aNewSpring to the Example University H5P test
+# environment"); the default only names the tool.
+LTI_REGISTER_TITLE = os.environ.get('LTI_REGISTER_TITLE', '') or f'Connect your LMS to {LTI_TOOL_NAME}'
+LTI_REGISTER_INTRO = os.environ.get('LTI_REGISTER_INTRO', '') or (
+    'For the administrator of your LMS. After this, teachers add H5P content to their courses as an activity, '
+    "and students' scores go to the gradebook.")
 
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY') or 'change-this-in-production-use-random-key'
@@ -604,13 +611,14 @@ def lti_register():
             return render_template('registered.html', issuer=request.form['issuer'].strip(), manual=True,
                                    tool_url=f'{APP_URL}/lti/launch')
         return render_template('register.html', key=key, fields=MANUAL_FIELDS, addresses=tool_addresses(),
-                               tool_name=LTI_TOOL_NAME, registration_url=registration_link(key), errors=errors,
-                               form=request.form), 400
+                               title=LTI_REGISTER_TITLE, intro=LTI_REGISTER_INTRO,
+                               registration_url=registration_link(key), errors=errors, form=request.form), 400
     config_url = request.args.get('openid_configuration', '')
     token = request.args.get('registration_token', '')
     if not config_url.startswith(('https://', 'http://')):
         return render_template('register.html', key=key, fields=MANUAL_FIELDS, addresses=tool_addresses(),
-                               tool_name=LTI_TOOL_NAME, registration_url=registration_link(key), errors=[], form={})
+                               title=LTI_REGISTER_TITLE, intro=LTI_REGISTER_INTRO,
+                               registration_url=registration_link(key), errors=[], form={})
 
     platform_config = requests.get(config_url, timeout=15).json()
     issuer = platform_config['issuer']

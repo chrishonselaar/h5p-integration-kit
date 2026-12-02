@@ -363,6 +363,14 @@ def test_registration_page_shows_addresses_and_form(world, registration):
     assert 'name="auth_token_url"' in page and 'https://tool.example/lti/register?key=reg-key' in page
 
 
+def test_registration_page_title_and_intro_can_be_set(world, registration, monkeypatch):
+    monkeypatch.setattr(tool, 'LTI_REGISTER_TITLE', 'Connect aNewSpring to the Example test environment')
+    monkeypatch.setattr(tool, 'LTI_REGISTER_INTRO', 'For the <b>admin</b> of Example.')
+    page = tool.app.test_client().get('/lti/register?key=reg-key').get_data(as_text=True)
+    assert '<h1>Connect aNewSpring to the Example test environment</h1>' in page
+    assert 'For the &lt;b&gt;admin&lt;/b&gt; of Example.' in page   # plain text, escaped
+
+
 def test_lms_registers_itself_by_form(world, registration):
     c = tool.app.test_client()
     assert c.post('/lti/register', data={**MANUAL, 'key': 'wrong'}).status_code == 403

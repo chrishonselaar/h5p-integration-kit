@@ -59,6 +59,7 @@ gunicorn --preload -w 4 -b 0.0.0.0:5001 app:app
 | `SECRET_KEY` | *(a fixed development value)* | Signs the session cookie and form tokens. **Set a long random value in production** |
 | `LTI_REGISTRATION_KEY` | *(unset)* | When set, the registration URL only works with `?key=<value>`, so only LMSes you gave the key to can connect |
 | `LTI_TOOL_NAME` | `H5P (hosted)` | The tool's name in the LMS (activity chooser). Not plain "H5P": Moodle has a core activity with that name |
+| `LTI_REGISTER_TITLE`, `LTI_REGISTER_INTRO` | *(generic)* | Heading and first paragraph of the registration page that an LMS admin opens from the registration link. Say what they connect to, e.g. `Connect aNewSpring to the Example University H5P test environment`. Unset: "Connect your LMS to" the tool name |
 | `LTI_KEY_DIR` | the tool's folder | Where `private.key` and `public.key` are kept (created there on first start). Back this up: a new key pair means every LMS has to fetch the new public key |
 | `HOST`, `PORT` | `127.0.0.1`, `5001` | Where `python app.py` listens |
 
