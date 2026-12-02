@@ -52,6 +52,11 @@ check('new: redirects to /new', n.status === 303 && n.location.startsWith('/new?
 check('new: cookie is HttpOnly editor cookie', /^h5p_editor=/.test(n.cookie));
 check('new: GET /new -> 200', (await req('/new', n.cookie)).status === 200);
 check('new: editor ajax -> 200', (await req('/h5p/ajax?action=content-type-cache', n.cookie)).status === 200);
+const nCache = await (await req('/h5p/ajax?action=content-type-cache', n.cookie)).json();
+check('new: type list has only installed types (no Get buttons)', nCache.libraries.every((l) => l.installed), `${nCache.libraries.length} listed`);
+check('new: no "content type list outdated" notice', nCache.outdated === false);
+const nPage = await (await req('/new', n.cookie)).text();
+check('new: editor page hides the Upload tab', nPage.includes('/h5p/editor/kit/no-install.css'));
 check('new: GET /edit/A -> 401', (await req(`/edit/${A}`, n.cookie)).status === 401);
 check('new: GET /api/content -> 401', (await req('/api/content', n.cookie)).status === 401);
 check('new: DELETE /api/content/A -> 401', (await req(`/api/content/${A}`, n.cookie, { method: 'DELETE' })).status === 401);

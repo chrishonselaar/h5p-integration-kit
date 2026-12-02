@@ -546,8 +546,11 @@ async function ensureDirectories() {
 // `X-H5P-Install: no` for people who may make content but not install content types. They then see
 // only installed content types (no Hub "Get" buttons), no Upload tab, and installs are refused.
 // Without the header everyone may install, as before. The header can only take rights away.
+// Editor-ticket sessions (LTI teachers) and accounts never may: their ajax allow-lists refuse installs and
+// uploads, so they get the same editor (no Get buttons, no Upload tab, no "content type list outdated" notice).
 function createUser(req) {
-    return { ...userIdentity(req), canInstall: req.get('X-H5P-Install') !== 'no' };
+    const mayInstall = !req.editor && !req.account && req.get('X-H5P-Install') !== 'no';
+    return { ...userIdentity(req), canInstall: mayInstall };
 }
 
 function userIdentity(req) {
@@ -710,6 +713,13 @@ async function initH5P() {
             ? { ...cache, libraries: cache.libraries.filter((library) => library.installed) }
             : cache;
     };
+
+    // The Hub's content type list: h5p-server fetches it only when it has none and leaves refreshing to the
+    // host. Without this it is "outdated" a day after the first fetch, and the editor says it cannot reach H5P.org.
+    const refreshHubList = () => h5pEditor.contentTypeCache.updateIfNecessary()
+        .catch((error) => console.error('H5P Hub content type list not refreshed:', error.message));
+    refreshHubList();
+    setInterval(refreshHubList, 6 * 60 * 60 * 1000).unref();
 
     // Create a proper H5PPlayer instance for playing content
     h5pPlayer = new H5P.H5PPlayer(
