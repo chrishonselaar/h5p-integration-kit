@@ -38,14 +38,17 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
       - run: npm ci
+      - name: Content type list
+        run: node test/content-type-list.mjs
       - name: Protected mode and editor tickets
         run: |
           mkdir -p "$RUNNER_TEMP/h5p" && cp -r h5p/core h5p/editor "$RUNNER_TEMP/h5p/"
           PORT=3300 H5P_BASE_URL=http://localhost:3300 H5P_DATA_PATH="$RUNNER_TEMP/h5p" \
-            H5P_ADMIN_PASSWORD=ci-admin H5P_TOOL_SECRET=ci-tool node src/index.js > "$RUNNER_TEMP/server.log" 2>&1 &
+            H5P_ADMIN_PASSWORD=ci-admin H5P_TOOL_SECRET=ci-tool H5P_FEATURED_TYPES=H5P.MultiChoice \
+            node src/index.js > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf localhost:3300/health && break; sleep 1; done
           PACKAGE=../demo/moodle/fixtures/multiple-choice.h5p
-          node test/editor-tickets.mjs http://localhost:3300 ci-admin ci-tool $PACKAGE
+          EXPECT_FEATURED=H5P.MultiChoice node test/editor-tickets.mjs http://localhost:3300 ci-admin ci-tool $PACKAGE
           node test/protected-mode.mjs http://localhost:3300 ci-admin $PACKAGE
       - name: Accounts (and the protected-mode checks again, with accounts on)
         run: |

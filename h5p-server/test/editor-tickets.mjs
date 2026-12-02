@@ -55,6 +55,11 @@ check('new: editor ajax -> 200', (await req('/h5p/ajax?action=content-type-cache
 const nCache = await (await req('/h5p/ajax?action=content-type-cache', n.cookie)).json();
 check('new: type list has only installed types (no Get buttons)', nCache.libraries.every((l) => l.installed), `${nCache.libraries.length} listed`);
 check('new: no "content type list outdated" notice', nCache.outdated === false);
+if (process.env.EXPECT_FEATURED) {   // the server runs with H5P_FEATURED_TYPES=<that type>
+    const featured = nCache.libraries.find((l) => l.machineName === process.env.EXPECT_FEATURED);
+    check('new: H5P_FEATURED_TYPES puts that type first',
+        !!featured && nCache.libraries.every((l) => l === featured || (l.popularity ?? Infinity) > featured.popularity));
+}
 const nPage = await (await req('/new', n.cookie)).text();
 check('new: editor page hides the Upload tab', nPage.includes('/h5p/editor/kit/no-install.css'));
 check('new: GET /edit/A -> 401', (await req(`/edit/${A}`, n.cookie)).status === 401);

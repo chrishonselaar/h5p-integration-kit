@@ -21,6 +21,7 @@ import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { BlockList } from 'net';
 import * as H5P from '@lumieducation/h5p-server';
 import { loadAccounts, contentOrgMap } from './accounts.js';
+import { adjustContentTypeList, featuredTypes } from './content-type-list.js';
 import { createRequire } from 'module';
 
 // Lumi's own editor page template (wrapped below so its inline JSON is escaped)
@@ -704,14 +705,24 @@ async function initH5P() {
         { ...editorOptions(await loadExtraSubcontent()), permissionSystem: new InstallPermissionSystem() } // 9. options
     );
 
-    // The Hub lists content types that are not installed here, each with a "Get" button. Someone who
-    // may not install sees only the installed ones.
+    // The editor's content type list (src/content-type-list.js). The Hub lists content types that are not
+    // installed here, each with a "Get" button: someone who may not install sees only the installed ones.
+    // Own content types (not on the Hub) get the description from their library.json, and those named in
+    // H5P_FEATURED_TYPES come first.
     const contentTypeCache = h5pEditor.getContentTypeCache.bind(h5pEditor);
+    const featured = featuredTypes(process.env.H5P_FEATURED_TYPES);
     h5pEditor.getContentTypeCache = async (user, language) => {
         const cache = await contentTypeCache(user, language);
-        return user?.canInstall === false
-            ? { ...cache, libraries: cache.libraries.filter((library) => library.installed) }
-            : cache;
+        const libraries = await adjustContentTypeList(cache.libraries, {
+            installedOnly: user?.canInstall === false,
+            featured,
+            describe: async (library) => (await h5pEditor.libraryManager.getLibrary({
+                machineName: library.machineName,
+                majorVersion: library.localMajorVersion,
+                minorVersion: library.localMinorVersion,
+            })).description,
+        });
+        return { ...cache, libraries };
     };
 
     // The Hub's content type list: h5p-server fetches it only when it has none and leaves refreshing to the
