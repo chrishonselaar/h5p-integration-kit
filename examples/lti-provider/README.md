@@ -12,8 +12,8 @@ What each person does:
 | Teacher | Adds an activity, picks existing H5P content or creates new content in the H5P editor | Deep Linking |
 | Student | Opens the activity and plays the content; the score lands in the gradebook | Resource link launch, Assignment and Grade Services (AGS) |
 
-LMSes without Deep Linking or Dynamic Registration work too. The admin registers the tool by hand
-(`flask --app app add-platform`, values from `/lti/config`). Without Deep Linking the teacher adds
+LMSes without Deep Linking or Dynamic Registration work too. The admin opens the registration URL in a
+browser, pastes the tool's addresses into the LMS and types the LMS's six values back. Without Deep Linking the teacher adds
 an activity with just the tool's launch URL and opens it. It has no content yet, so the teacher gets
 the content list: *Use this* on an item, or *Create new content*. The tool remembers that content for
 this activity (its LTI resource link) in the `activity_contents` table, and everyone who opens the
@@ -78,8 +78,15 @@ open it from their course.
 - To have teachers find it in the activity chooser, set the tool's *Tool configuration usage*
   to "Show in activity chooser and as a preconfigured tool".
 
-**By hand** (an LMS without Dynamic Registration): register the tool with the values from
-`APP_URL/lti/config`, then tell the tool about the LMS:
+**By hand** (an LMS without Dynamic Registration, e.g. aNewSpring): give the LMS admin the same
+registration URL. Opened in a browser, it shows the addresses to paste into the LMS and a form for the
+six values the LMS then shows (issuer, client ID, deployment ID, authentication request URL, access token
+URL, public keyset URL). The tool checks the keyset URL before it saves, and refuses an LMS (issuer +
+client ID) that is already connected, so the form cannot change an existing connection. Set
+`LTI_REGISTRATION_KEY` on a public tool: without it, anyone can connect an LMS. The LMS starts with no
+content; give it existing content with `assign-content`.
+
+Or from the command line, with the values from `APP_URL/lti/config`:
 
 ```bash
 flask --app app add-platform --issuer https://lms.example.org --client-id <id> --deployment-id <id> \
@@ -127,7 +134,7 @@ LMS ──(OIDC login, signed launch)──▶ /lti/login, /lti/launch
 
 | Endpoint | For |
 |----------|-----|
-| `/lti/register` | Dynamic Registration (LMS admin) |
+| `/lti/register` | Dynamic Registration, or opened in a browser the registration page for LMSes without it (LMS admin) |
 | `/lti/login`, `/lti/launch` | OIDC login and launch (the LMS) |
 | `/.well-known/jwks.json` | The tool's public key (the LMS checks grade and Deep Linking messages with it) |
 | `/lti/picker`, `/lti/deep-link`, `/lti/activity-content`, `/lti/preview/<id>`, `/lti/editor`, `/lti/editor/done` | Teachers, within a launch |

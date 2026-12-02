@@ -2,9 +2,18 @@
 {% block title %}Connected{% endblock %}
 {% block content %}
 <h1>H5P is connected</h1>
+{% if manual %}
+<p class="lead">{{ issuer }} is connected. Teachers can now add an LTI activity with the tool URL
+  <code>{{ tool_url }}</code>. When they open it, they pick or create the H5P content.</p>
+<p>Your organisation's existing H5P content is not in the list yet: the tool provider adds it. Let them know you
+  are connected.</p>
+{% else %}
 <p class="lead">{{ issuer }} can now use H5P. In Moodle, activate the tool under <em>Manage tools</em>. Teachers then find it in the activity chooser.</p>
+{% endif %}
+{% if not manual %}
 <script>
   // LTI Dynamic Registration: tell the LMS the registration is finished
   (window.opener || window.parent).postMessage({ subject: 'org.imsglobal.lti.close' }, '*');
 </script>
+{% endif %}
 {% endblock %}

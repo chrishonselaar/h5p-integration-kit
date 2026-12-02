@@ -326,3 +326,64 @@ def test_designers_count_as_teachers():
     assert tool.is_teacher({roles: [lis + 'membership#Instructor']})
     assert tool.is_teacher({roles: [lis + 'institution/person#Staff']})
     assert not tool.is_teacher({roles: [lis + 'membership#Learner']})
+
+
+# --- Self-service registration for LMSes without Dynamic Registration ----------------
+
+class FakeResponse:
+    def __init__(self, data):
+        self.data = data
+
+    def json(self):
+        return self.data
+
+
+MANUAL = {'issuer': 'https://lms-c.example', 'client_id': 'client-c', 'deployment_id': 'dep-1',
+          'auth_login_url': 'https://lms-c.example/auth', 'auth_token_url': 'https://lms-c.example/token',
+          'key_set_url': 'https://lms-c.example/jwks'}
+
+
+@pytest.fixture
+def registration(monkeypatch):
+    monkeypatch.setattr(tool, 'LTI_REGISTRATION_KEY', 'reg-key')
+    monkeypatch.setattr(tool, 'APP_URL', 'https://tool.example')
+    fetched = []
+    def fake_get(url, timeout=None):
+        fetched.append(url)
+        return FakeResponse({'keys': [{'kty': 'RSA', 'kid': 'k1'}]} if url.endswith('/jwks') else {'error': 'nope'})
+    monkeypatch.setattr(tool.requests, 'get', fake_get)
+    return fetched
+
+
+def test_registration_page_shows_addresses_and_form(world, registration):
+    c = tool.app.test_client()
+    assert c.get('/lti/register').status_code == 403
+    page = c.get('/lti/register?key=reg-key').get_data(as_text=True)
+    assert 'https://tool.example/lti/login' in page and 'https://tool.example/.well-known/jwks.json' in page
+    assert 'name="auth_token_url"' in page and 'https://tool.example/lti/register?key=reg-key' in page
+
+
+def test_lms_registers_itself_by_form(world, registration):
+    c = tool.app.test_client()
+    assert c.post('/lti/register', data={**MANUAL, 'key': 'wrong'}).status_code == 403
+    r = c.post('/lti/register', data={**MANUAL, 'key': 'reg-key'})
+    assert r.status_code == 200 and 'is connected' in r.get_data(as_text=True)
+    p = store.find_platform('https://lms-c.example', 'client-c')
+    assert p and p['key_set_url'] == 'https://lms-c.example/jwks' and json.loads(p['deployment_ids']) == ['dep-1']
+    # the same LMS again may not overwrite it (e.g. another key set)
+    again = c.post('/lti/register', data={**MANUAL, 'key': 'reg-key', 'key_set_url': 'https://evil.example/jwks'})
+    assert again.status_code == 400 and 'already connected' in again.get_data(as_text=True)
+    assert store.find_platform('https://lms-c.example', 'client-c')['key_set_url'] == 'https://lms-c.example/jwks'
+
+
+def test_registration_form_checks_its_values(world, registration):
+    c = tool.app.test_client()
+    page = c.post('/lti/register', data={**MANUAL, 'key': 'reg-key', 'client_id': 'client-d', 'deployment_id': '',
+                                         'auth_token_url': 'http://lms-c.example/token'}).get_data(as_text=True)
+    assert 'Deployment ID is empty' in page and 'Access Token URL must be a web address' in page
+    assert 'value="client-d"' in page   # what was typed stays in the form
+    bad_keys = c.post('/lti/register', data={**MANUAL, 'key': 'reg-key', 'client_id': 'client-e',
+                                             'key_set_url': 'https://lms-c.example/not-keys'})
+    assert bad_keys.status_code == 400 and 'Public Keyset URL does not return' in bad_keys.get_data(as_text=True)
+    assert not store.find_platform('https://lms-c.example', 'client-d')
+    assert not store.find_platform('https://lms-c.example', 'client-e')

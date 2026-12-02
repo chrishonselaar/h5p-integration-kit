@@ -537,20 +537,80 @@ def send_grade_to_lms(launch, raw_score, max_score):
 # LTI Dynamic Registration: the LMS admin pastes APP_URL/lti/register
 # ============================================================================
 
-@app.route('/lti/register')
+MANUAL_FIELDS = [   # (form name, label, what LMSes also call it)
+    ('issuer', 'Issuer', 'Platform ID'),
+    ('client_id', 'Client ID', ''),
+    ('deployment_id', 'Deployment ID', ''),
+    ('auth_login_url', 'Authentication Request URL', 'OIDC authentication URL'),
+    ('auth_token_url', 'Access Token URL', 'OAuth2 token URL'),
+    ('key_set_url', 'Public Keyset URL', 'JWKS URL'),
+]
+
+
+def tool_addresses():
+    """What an admin pastes into an LMS that has no Dynamic Registration."""
+    return [('Tool URL / Target link URI', f'{APP_URL}/lti/launch'),
+            ('Initiate Login URL', f'{APP_URL}/lti/login'),
+            ('Redirection URL(s)', f'{APP_URL}/lti/launch'),
+            ('Public Keyset URL (this tool\'s)', f'{APP_URL}/.well-known/jwks.json')]
+
+
+def https_url(value):
+    """Only https, except while the tool itself runs on http (local development)."""
+    schemes = ('https://', 'http://') if APP_URL.startswith('http://') else ('https://',)
+    return value.startswith(schemes) and len(value) > len('https://x')
+
+
+def register_manually(form):
+    """An LMS without Dynamic Registration: the admin types the six values the LMS gave them. Returns errors."""
+    values = {name: form.get(name, '').strip() for name, _, _ in MANUAL_FIELDS}
+    labels = {name: label for name, label, _ in MANUAL_FIELDS}
+    errors = [f'{labels[n]} is empty.' for n, v in values.items() if not v]
+    errors += [f'{labels[n]} must be a web address starting with https://.' for n in
+               ('issuer', 'auth_login_url', 'auth_token_url', 'key_set_url') if values[n] and not https_url(values[n])]
+    if errors:
+        return errors
+    if store.find_platform(values['issuer'], values['client_id']):
+        return ['This LMS (issuer and client ID) is already connected. To change it, contact the tool provider.']
+    try:   # a typo here would only show at the first launch
+        keys = requests.get(values['key_set_url'], timeout=10).json().get('keys')
+        if not isinstance(keys, list) or not keys:
+            raise ValueError
+    except Exception:
+        return ['The Public Keyset URL does not return the LMS\'s public keys. Check that you copied it whole.']
+    platform_id = store.save_platform(values['issuer'], values['client_id'], values['auth_login_url'],
+                                      values['auth_token_url'], values['key_set_url'], [values['deployment_id']])
+    app.logger.warning('Platform %s (%s) registered by hand through the registration page',
+                       platform_id, values['issuer'])
+    return []
+
+
+@app.route('/lti/register', methods=['GET', 'POST'])
 def lti_register():
     """
     LTI Dynamic Registration (Moodle 4.1+, Canvas, Brightspace...). The LMS opens this URL with
     openid_configuration and registration_token; the tool registers itself and the LMS gets a
     client_id. Moodle then lists the tool as pending until the admin activates it.
+
+    Opened in a browser, the same URL is a page for LMSes without Dynamic Registration (e.g.
+    aNewSpring): the addresses to paste into the LMS, and a form for the values the LMS gives back.
     """
-    if LTI_REGISTRATION_KEY and not hmac.compare_digest(request.args.get('key', ''), LTI_REGISTRATION_KEY):
+    key = request.values.get('key', '')
+    if LTI_REGISTRATION_KEY and not hmac.compare_digest(key, LTI_REGISTRATION_KEY):
         abort(403, 'This registration link is not valid. Ask the tool provider for a new one.')
+    if request.method == 'POST':
+        errors = register_manually(request.form)
+        if not errors:
+            return render_template('registered.html', issuer=request.form['issuer'].strip(), manual=True,
+                                   tool_url=f'{APP_URL}/lti/launch')
+        return render_template('register.html', key=key, fields=MANUAL_FIELDS, addresses=tool_addresses(),
+                               tool_name=LTI_TOOL_NAME, registration_url=registration_link(key), errors=errors,
+                               form=request.form), 400
     config_url = request.args.get('openid_configuration', '')
     token = request.args.get('registration_token', '')
     if not config_url.startswith(('https://', 'http://')):
-        return render_template('message.html', title='Registration URL',
-                               message=f'Give this URL to your LMS as the tool registration URL: {APP_URL}/lti/register')
+        return render_template('register.html', key=key, fields=MANUAL_FIELDS, addresses=tool_addresses(),
+                               tool_name=LTI_TOOL_NAME, registration_url=registration_link(key), errors=[], form={})
 
     platform_config = requests.get(config_url, timeout=15).json()
     issuer = platform_config['issuer']
@@ -604,6 +664,10 @@ def lti_register():
     return render_template('registered.html', issuer=issuer)
 
 
+def registration_link(key):
+    return f'{APP_URL}/lti/register' + (f'?key={quote(key)}' if key else '')
+
+
 # ============================================================================
 # Information pages
 # ============================================================================
@@ -625,8 +689,8 @@ def lti_config():
         'redirect_uris': [f'{APP_URL}/lti/launch'],
         'jwks_url': f'{APP_URL}/.well-known/jwks.json',
         'deep_linking_url': f'{APP_URL}/lti/launch',
-        'custom_parameters': {'h5p_content_id': 'The H5P content to launch (set by Deep Linking, or by hand: '
-                                                'the picker shows the line to paste)'},
+        'custom_parameters': {'h5p_content_id': 'Optional. The H5P content to launch; Deep Linking sets it. Without '
+                                                'it, a teacher picks the content when first opening the activity'},
         'scopes': [AGS_SCORE, AGS_LINEITEM, AGS_RESULT],
     })
 

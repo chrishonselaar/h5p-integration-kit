@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% block title %}Connect your LMS{% endblock %}
+{% block content %}
+<h1>Connect your LMS to {{ tool_name }}</h1>
+<p class="lead">For the administrator of your LMS. After this, teachers add H5P content to their courses as an
+  activity, and students' scores go to the gradebook.</p>
+
+<h2>Does your LMS have Dynamic Registration?</h2>
+<p>Moodle 4.1 or later, Canvas and Brightspace do. Paste this registration URL in your LMS and you are done:</p>
+<p><code>{{ registration_url }}</code></p>
+<p class="meta">Moodle: <em>Site administration → Plugins → Activity modules → External tool → Manage tools</em>, paste
+  the URL under <em>Tool URL</em>, choose <em>Add LTI Advantage</em>, then <em>Activate</em> the new tool.</p>
+
+<h2>No Dynamic Registration? Two steps</h2>
+<p><strong>1. In your LMS,</strong> add an LTI 1.3 tool and paste these addresses. Your LMS may name the fields slightly
+  differently.</p>
+<table>
+  {% for label, value in addresses %}<tr><th>{{ label }}</th><td><code>{{ value }}</code></td></tr>{% endfor %}
+</table>
+
+<p><strong>2. Your LMS then shows six values of its own.</strong> Copy them here and click <em>Connect</em>.</p>
+{% if errors %}<div class="errors" role="alert"><strong>Not connected yet:</strong>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+<form method="post" class="register">
+  <input type="hidden" name="key" value="{{ key }}">
+  {% for name, label, also in fields %}
+  <label for="{{ name }}">{{ label }}{% if also %} <span class="meta">(also called {{ also }})</span>{% endif %}</label>
+  <input id="{{ name }}" name="{{ name }}" value="{{ form.get(name, '') }}" required autocomplete="off" spellcheck="false">
+  {% endfor %}
+  <button class="button primary" type="submit">Connect</button>
+</form>
+{% endblock %}
