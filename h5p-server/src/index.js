@@ -67,7 +67,12 @@ const ADMIN_USER = process.env.H5P_ADMIN_USER || 'admin';
 // browser and the editor is English (as before)
 const UI_LANGUAGE = ['en', 'nl'].includes(process.env.H5P_UI_LANGUAGE) ? process.env.H5P_UI_LANGUAGE : '';
 const EDITOR_LANGUAGE = UI_LANGUAGE || 'en';
-const EDITOR_BUTTONS = { en: { save: 'Save', create: 'Create', cancel: 'Cancel' }, nl: { save: 'Opslaan', create: 'Maken', cancel: 'Annuleren' } }[EDITOR_LANGUAGE];
+const EDITOR_BUTTONS = {
+    en: { save: 'Save', create: 'Create', cancel: 'Cancel', saving: 'Saving…', savedAt: 'Saved at',
+        failed: 'Not saved: the server reported an error. Reload the page to try again; changes since your last save are then lost.' },
+    nl: { save: 'Opslaan', create: 'Maken', cancel: 'Annuleren', saving: 'Bezig met opslaan…', savedAt: 'Opgeslagen om',
+        failed: 'Niet opgeslagen: de server gaf een fout. Herlaad de pagina om het opnieuw te proberen; wat je sinds de vorige keer opslaan hebt veranderd, gaat dan verloren.' },
+}[EDITOR_LANGUAGE];
 const ADMIN_PASSWORD = process.env.H5P_ADMIN_PASSWORD || '';
 const PROTECTED = ADMIN_PASSWORD !== '';
 const PUBLIC_ORIGIN = new URL(H5P_BASE_URL).origin;
@@ -1225,6 +1230,11 @@ function wrapEditorHtml(editorHtml, contentId, returnUrl, user) {
         #save-h5p:hover { background: #1e6a8d !important; }
         /* Hide the original button location */
         #h5p-content-form > input#save-h5p { display: none; }
+        #save-h5p-clone:disabled { opacity: .7; cursor: wait !important; }
+        .h5p-save-notice { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 100000;
+            max-width: min(640px, 92vw); padding: 10px 16px; border-radius: 6px; font: 15px/1.4 sans-serif;
+            box-shadow: 0 2px 10px rgba(0,0,0,.15); background: #e9f6ef; color: #145c3a; border: 1px solid #9fd4b8; }
+        .h5p-save-notice.failed { background: #fdecea; color: #8a1c12; border-color: #f2b8b0; }
     </style>`;
 
     const cancelScript = `
@@ -1244,10 +1254,61 @@ function wrapEditorHtml(editorHtml, contentId, returnUrl, user) {
             }
         }
 
-        // Make cloned save button trigger the original save
-        document.getElementById('save-h5p-clone').addEventListener('click', function() {
+        // Saving. The stock editor form saves in the background (XHR) but lets a second click through as a plain
+        // form post while the first save is still running; the server then answers "Missing library or
+        // parameters" on a blank page. So the form never posts itself, the button is off while a save runs, and
+        // the page says when it saved (the editor reloads after a save and otherwise looks unchanged).
+        const h5pSaveText = ${jsLiteral({ saving: EDITOR_BUTTONS.saving, savedAt: EDITOR_BUTTONS.savedAt, failed: EDITOR_BUTTONS.failed })};
+        const h5pSaveButton = document.getElementById('save-h5p-clone');
+        const h5pSaveLabel = h5pSaveButton.textContent;
+        let h5pSaving = false, h5pSaveSent = false, h5pIdle = null;
+
+        function h5pNotice(text, failed) {
+            let notice = document.querySelector('.h5p-save-notice');
+            if (!notice) {
+                notice = document.createElement('div');
+                notice.className = 'h5p-save-notice';
+                notice.setAttribute('role', failed ? 'alert' : 'status');
+                document.body.appendChild(notice);
+            }
+            notice.classList.toggle('failed', !!failed);
+            notice.textContent = text;
+            if (!failed) setTimeout(() => notice.remove(), 8000);
+        }
+        function h5pSaveDone(ok) {
+            clearTimeout(h5pIdle);
+            if (ok) {
+                try { sessionStorage.setItem('h5p-saved', String(Date.now())); } catch (e) { /* no storage: no notice */ }
+                return;   // the page goes to the saved content; the button stays off until then
+            }
+            h5pNotice(h5pSaveText.failed, true);   // the stock editor saves only once per page load
+            h5pSaveButton.textContent = h5pSaveLabel;
+        }
+        document.getElementById('h5p-content-form').addEventListener('submit', (event) => event.preventDefault());
+        h5pSaveButton.addEventListener('click', function() {
+            if (h5pSaving) return;
+            h5pSaving = true;
+            h5pSaveSent = false;
+            h5pSaveButton.disabled = true;
+            h5pSaveButton.textContent = h5pSaveText.saving;
             document.getElementById('save-h5p').click();
+            // A field the editor finds invalid stops the save before anything is sent (the editor shows why)
+            clearTimeout(h5pIdle);
+            h5pIdle = setTimeout(() => {
+                if (h5pSaveSent) return;
+                h5pSaving = false;
+                h5pSaveButton.disabled = false;
+                h5pSaveButton.textContent = h5pSaveLabel;
+            }, 1500);
         });
+        try {
+            const savedAt = Number(sessionStorage.getItem('h5p-saved'));
+            sessionStorage.removeItem('h5p-saved');
+            if (savedAt && Date.now() - savedAt < 60000) {
+                h5pNotice(h5pSaveText.savedAt + ' ' + new Date(savedAt).toLocaleTimeString(${jsLiteral(EDITOR_LANGUAGE)}, { hour: '2-digit', minute: '2-digit' }) + '.');
+            }
+        } catch (e) { /* no storage */ }
+        const h5pIsSave = (method, url) => /^post$/i.test(method || '') && new URL(url || '', location.href).pathname === location.pathname;
 
         // Intercept XHR and fetch responses to detect successful saves and redirect
         (function() {
@@ -1263,7 +1324,15 @@ function wrapEditorHtml(editorHtml, contentId, returnUrl, user) {
 
             XMLHttpRequest.prototype.send = function() {
                 const xhr = this;
+                const isSave = h5pIsSave(xhr._method, xhr._url);
+                if (isSave) h5pSaveSent = true;
+                if (isSave) xhr.addEventListener('error', () => h5pSaveDone(false));
                 xhr.addEventListener('load', function() {
+                    if (isSave) {
+                        let ok = false;
+                        try { ok = xhr.status < 400 && JSON.parse(xhr.responseText).success === true; } catch (e) { /* not JSON */ }
+                        h5pSaveDone(ok);
+                    }
                     console.log('XHR completed:', xhr._method, xhr._url, 'Status:', xhr.status);
                     try {
                         const response = JSON.parse(xhr.responseText);
