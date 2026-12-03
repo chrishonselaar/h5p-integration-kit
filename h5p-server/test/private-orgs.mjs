@@ -76,6 +76,20 @@ check('editor for team-a: file -> 200', (await req(`/h5p/content/${A}/content.js
 check('editor for A: player -> 200', (await req(`/play/${A}`, await startEditor({ scope: 'edit', contentId: A }))).status === 200);
 check('editor for team-b: file -> 403', (await req(`/h5p/content/${A}/content.json`, await startEditor({ scope: 'new', org: 'team-b' }))).status === 403);
 
+// The content list for an LTI tool: ?org= lists one organisation's content, with its organisation and date
+const listed = async (q) => (await (await fetch(`${BASE}/api/content${q}`, { headers: ADMIN })).json()).content;
+const teamA = await listed('?org=team-a');
+check('content list ?org=team-a: only A', teamA.length === 1 && String(teamA[0].id) === A && teamA[0].org === 'team-a', JSON.stringify(teamA));
+check('content list has the date it was made', !Number.isNaN(Date.parse(teamA[0].created)));
+check('content list ?org=nobody: empty', (await listed('?org=nobody')).length === 0);
+check('content list without ?org names each organisation', (await listed('')).some((c) => String(c.id) === B && c.org === 'team-b'));
+check('content list needs the admin', (await req('/api/content?org=team-a')).status !== 200);
+// Deleting content drops it from content-orgs.json
+check('delete B -> 200', (await req(`/api/content/${B}`, '', { method: 'DELETE', headers: ADMIN })).status === 200);
+const orgsAfter = JSON.parse(fs.readFileSync(path.join(DATA, 'content-orgs.json'), 'utf8'));
+check('deleted content leaves content-orgs.json', !(B in orgsAfter) && orgsAfter[A] === 'team-a', JSON.stringify(orgsAfter));
+check('deleted content is not listed', (await listed('?org=team-b')).length === 0);
+
 const failed = results.filter((ok) => !ok).length;
 console.log(failed ? `${failed} of ${results.length} FAILED` : `all ${results.length} passed`);
 process.exit(failed ? 1 : 0);

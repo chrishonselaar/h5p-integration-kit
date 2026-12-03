@@ -415,3 +415,155 @@ def test_assign_content_keeps_the_date_the_content_was_made(world, monkeypatch):
     [row] = [c for c in store.platform_contents(1) if c['content_id'] == 'old-1']
     assert (row['title'], row['created_at']) == ('Old lesson, renamed', datetime(2026, 10, 25, 7, 0))
     assert runner.invoke(args=['assign-content', 'old-1', '2']).exit_code != 0   # another platform: refused
+
+
+# --- Organisations: an LMS that registers with the key shares the organisation's content ----------------------------
+
+ORG_CONTENT = [   # what the H5P server's /api/content?org=umcg returns (the tool filters on org again)
+    {'id': 'u-1', 'title': 'Lesson one', 'org': 'umcg', 'created': '2026-10-26T14:38:36.886Z'},
+    {'id': 'u-2', 'title': 'Lesson two', 'org': 'umcg', 'created': None},
+    {'id': 'x-1', 'title': 'Not theirs', 'org': 'other', 'created': None},
+]
+
+
+@pytest.fixture
+def org_registration(monkeypatch):
+    """Registration with the key joins organisation umcg; the H5P server lists ORG_CONTENT."""
+    monkeypatch.setattr(tool, 'LTI_REGISTRATION_KEY', 'reg-key')
+    monkeypatch.setattr(tool, 'LTI_REGISTRATION_ORG', 'umcg')
+    monkeypatch.setattr(tool, 'APP_URL', 'https://tool.example')
+    monkeypatch.setattr(tool, 'H5P_SERVER', 'https://h5p.example')
+    calls = []
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        calls.append((url, params))
+        if url == 'https://h5p.example/api/content':
+            return FakeResponse({'content': ORG_CONTENT})
+        if url.endswith('/jwks'):
+            return FakeResponse({'keys': [{'kty': 'RSA', 'kid': 'k1'}]})
+        if url.endswith('/openid-configuration'):
+            return FakeResponse({'issuer': 'https://moodle-org.example', 'registration_endpoint': 'https://moodle-org.example/reg',
+                                 'authorization_endpoint': 'https://moodle-org.example/auth',
+                                 'token_endpoint': 'https://moodle-org.example/token',
+                                 'jwks_uri': 'https://moodle-org.example/jwks'})
+        raise AssertionError(url)
+    monkeypatch.setattr(tool.requests, 'get', fake_get)
+    return calls
+
+
+def org_teacher_launch(platform_id, name):
+    launch_id = f'lti1p3-launch-{name}'
+    store.save_launch(launch_id=launch_id, platform_id=platform_id, deployment_id='1', user_id=name,
+                      resource_link_id=f'rl-{name}', h5p_content_id=None, is_instructor=1, ags_claim=None)
+    platform = store.get_platform(platform_id)
+    store.DbCache().set(launch_id, {'iss': platform['issuer'], 'aud': platform['client_id'], **DEEP_LINK})
+    return launch_id
+
+
+def test_lms_registered_with_the_key_shares_the_organisations_content(world, org_registration):
+    # u-1 was already given to platform A (e.g. the provider's own test LMS) before organisations existed
+    store.claim_content('u-1', world['a'], 'Lesson one', 'admin')
+    c = tool.app.test_client()
+    r = c.post('/lti/register', data={**MANUAL, 'key': 'reg-key', 'issuer': 'https://lms-org.example',
+                                      'client_id': 'org-1'})
+    assert r.status_code == 200
+    assert ('https://h5p.example/api/content', {'org': 'umcg'}) in org_registration
+    p = store.find_platform('https://lms-org.example', 'org-1')
+    assert p['org'] == 'umcg'
+    ids = {row['content_id'] for row in store.platform_contents(p['id'])}
+    assert ids == {'u-1', 'u-2'}   # the organisation's content only, also what another platform had
+    assert store.content_owner('u-1') == world['a']   # the first owner keeps it
+    [u1] = [row for row in store.platform_contents(p['id']) if row['content_id'] == 'u-1']
+    assert u1['org'] == 'umcg'
+    [u2] = [row for row in store.platform_contents(p['id']) if row['content_id'] == 'u-2']
+    assert u2['created_at'] is not None
+    assert 'u-1' in {row['content_id'] for row in store.platform_contents(world['a'])}   # A still has it
+    assert not {'u-1', 'u-2'} & {row['content_id'] for row in store.platform_contents(world['b'])}
+
+    # Its teacher sees the lessons in the picker and may edit them; saving does not move the owner
+    launch_id = org_teacher_launch(p['id'], 'teacher_org')
+    teacher = client_for(launch_id)
+    page = teacher.get(f'/lti/picker?launch={launch_id}').get_data(as_text=True)
+    assert 'Lesson one' in page and 'Lesson two' in page and 'Not theirs' not in page and 'Quiz of A' not in page
+    assert teacher.get(f'/lti/editor?launch={launch_id}&content=u-1').status_code == 302
+    assert teacher.get(f'/lti/editor?launch={launch_id}&content=c-a').status_code == 403   # A's own content
+    location = teacher.get(f'/lti/editor?launch={launch_id}&content=u-1').headers['Location']
+    jti = json.loads(base64.urlsafe_b64decode(parse_qs(urlparse(location).query)['ticket'][0].split('.')[0] + '==='))['jti']
+    sig = tool.tool_signature(f'h5p-editor-saved.{jti}.u-1')
+    done = teacher.get(f'/lti/editor/done?launch={launch_id}&ticket={jti}&contentId=u-1&title=Lesson+one+v2&sig={sig}')
+    assert done.status_code == 200 and store.content_owner('u-1') == world['a']
+    # Content its teacher makes belongs to the organisation too
+    location = teacher.get(f'/lti/editor?launch={launch_id}').headers['Location']
+    jti = json.loads(base64.urlsafe_b64decode(parse_qs(urlparse(location).query)['ticket'][0].split('.')[0] + '==='))['jti']
+    sig = tool.tool_signature(f'h5p-editor-saved.{jti}.u-new')
+    assert teacher.get(f'/lti/editor/done?launch={launch_id}&ticket={jti}&contentId=u-new&title=New&sig={sig}').status_code == 200
+
+    # A second LMS with the same key: it shares everything, the first loses nothing
+    r = c.post('/lti/register', data={**MANUAL, 'key': 'reg-key', 'issuer': 'https://lms-org2.example',
+                                      'client_id': 'org-2'})
+    assert r.status_code == 200
+    second = store.find_platform('https://lms-org2.example', 'org-2')
+    assert {row['content_id'] for row in store.platform_contents(second['id'])} == {'u-1', 'u-2', 'u-new'}
+    assert {row['content_id'] for row in store.platform_contents(p['id'])} == {'u-1', 'u-2', 'u-new'}
+
+
+def test_lms_registered_by_dynamic_registration_joins_the_organisation(world, org_registration, monkeypatch):
+    monkeypatch.setattr(tool.requests, 'post', lambda url, json=None, headers=None, timeout=None: type(
+        'R', (), {'status_code': 200, 'json': lambda self: {'client_id': 'moodle-org-1', 'https://purl.imsglobal.org/'
+                  'spec/lti-tool-configuration': {'deployment_id': '7'}}})())
+    r = tool.app.test_client().get('/lti/register?key=reg-key&openid_configuration='
+                                   'https://moodle-org.example/.well-known/openid-configuration&registration_token=t')
+    assert r.status_code == 200
+    p = store.find_platform('https://moodle-org.example', 'moodle-org-1')
+    assert p['org'] == 'umcg' and {'u-1', 'u-2'} <= {row['content_id'] for row in store.platform_contents(p['id'])}
+
+
+def test_registration_without_organisation_shares_nothing(world, registration):
+    c = tool.app.test_client()
+    assert c.post('/lti/register', data={**MANUAL, 'key': 'reg-key', 'issuer': 'https://lms-plain.example',
+                                         'client_id': 'plain-1'}).status_code == 200
+    p = store.find_platform('https://lms-plain.example', 'plain-1')
+    assert p['org'] is None and store.platform_contents(p['id']) == []
+
+
+def test_registration_succeeds_when_the_h5p_server_is_down(world, org_registration, monkeypatch):
+    real_get = tool.requests.get
+
+    def down(url, **kwargs):
+        if url.endswith('/api/content'):
+            raise tool.requests.ConnectionError('down')
+        return real_get(url, **kwargs)
+    monkeypatch.setattr(tool.requests, 'get', down)
+    r = tool.app.test_client().post('/lti/register', data={**MANUAL, 'key': 'reg-key', 'issuer': 'https://lms-down.example',
+                                                           'client_id': 'down-1'})
+    assert r.status_code == 200
+    p = store.find_platform('https://lms-down.example', 'down-1')
+    assert p['org'] == 'umcg'   # it sees what is already recorded; `flask join-org` adds the rest later
+
+
+def test_join_org_command_puts_an_existing_platform_in_the_organisation(world, org_registration):
+    platform_id = store.save_platform('https://lms-old.example', 'old-1', 'https://lms-old.example/auth',
+                                      'https://lms-old.example/token', 'https://lms-old.example/jwks', ['1'])
+    runner = tool.app.test_cli_runner()
+    result = runner.invoke(args=['join-org', str(platform_id), 'umcg'])
+    assert result.exit_code == 0, result.output
+    assert store.get_platform(platform_id)['org'] == 'umcg'
+    assert {'u-1', 'u-2'} <= {row['content_id'] for row in store.platform_contents(platform_id)}
+    assert runner.invoke(args=['join-org', '9999', 'umcg']).exit_code != 0
+
+
+def test_init_db_adds_the_organisation_columns_to_an_old_database(tmp_path):
+    import sqlalchemy
+    engine = sqlalchemy.create_engine(f'sqlite:///{tmp_path}/old.db')
+    with engine.begin() as conn:
+        conn.execute(sqlalchemy.text('CREATE TABLE platforms (id INTEGER PRIMARY KEY, issuer VARCHAR(255))'))
+        conn.execute(sqlalchemy.text('CREATE TABLE contents (content_id VARCHAR(64) PRIMARY KEY, platform_id INTEGER)'))
+    real = store.engine
+    store.engine = engine
+    try:
+        store.init_db()
+        store.init_db()   # twice: nothing to add the second time
+        names = {c['name'] for c in sqlalchemy.inspect(engine).get_columns('platforms')}
+        assert 'org' in names and 'org' in {c['name'] for c in sqlalchemy.inspect(engine).get_columns('contents')}
+    finally:
+        store.engine = real

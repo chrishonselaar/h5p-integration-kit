@@ -9,6 +9,10 @@ Tables
     launches   one row per LTI launch: who, which activity, where to send the grade
     scores     every score a student got, and whether the LMS accepted it
     contents   which platform owns which H5P content (tenant isolation)
+
+Organisations: a platform may belong to an organisation of the H5P server (platforms.org). Content of that
+organisation (contents.org) is then shared by all its platforms: each of them sees and edits it. Without an
+organisation a platform sees only the content it owns.
     cache      short-lived pylti1p3 data (OIDC state, nonces, launch data)
 """
 
@@ -19,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (
     Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table, Text, UniqueConstraint,
-    create_engine, delete, func, insert, select, update,
+    create_engine, delete, func, inspect, insert, or_, select, text, update,
 )
 
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///' + os.path.join(os.path.dirname(__file__), 'lti_data.db'))
@@ -38,6 +42,7 @@ platforms = Table(
     Column('auth_audience', Text),
     Column('key_set_url', Text, nullable=False),
     Column('deployment_ids', Text, nullable=False, default='[]'),   # JSON list
+    Column('org', String(64)),           # organisation on the H5P server whose content this platform shares
     Column('created_at', DateTime, server_default=func.now()),
     UniqueConstraint('issuer', 'client_id'),
 )
@@ -73,6 +78,7 @@ contents = Table(
     Column('title', Text),
     Column('created_by', String(255)),
     Column('created_at', DateTime, server_default=func.now()),
+    Column('org', String(64)),           # organisation on the H5P server; its platforms all share this content
 )
 
 # Which content an activity shows, for LMSes without Deep Linking: a teacher opens the activity and picks
@@ -97,6 +103,12 @@ cache = Table(
 
 def init_db():
     metadata.create_all(engine)
+    # Columns added after the first release: create_all makes new tables only
+    with engine.begin() as conn:
+        for table in (platforms, contents):
+            have = {c['name'] for c in inspect(conn).get_columns(table.name)}
+            if 'org' not in have:
+                conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN org VARCHAR(64)'))
 
 
 def _row(result):
@@ -119,6 +131,11 @@ def find_platform(issuer, client_id=None):
 def get_platform(platform_id):
     with engine.connect() as conn:
         return _row(conn.execute(select(platforms).where(platforms.c.id == platform_id)))
+
+
+def set_platform_org(platform_id, org):
+    with engine.begin() as conn:
+        conn.execute(update(platforms).where(platforms.c.id == platform_id).values(org=org or None))
 
 
 def list_platforms():
@@ -188,26 +205,62 @@ def purge_older_than(days):
 
 # --- Content ownership ----------------------------------------------------------
 
+def _platform_org(conn, platform_id):
+    row = _row(conn.execute(select(platforms.c.org).where(platforms.c.id == platform_id)))
+    return row['org'] if row else None
+
+
+def _shared(row, platform_id, platform_org):
+    """Whether a platform may use and edit a content row: it owns it, or both belong to the same organisation."""
+    return row['platform_id'] == platform_id or bool(platform_org and row['org'] == platform_org)
+
+
 def claim_content(content_id, platform_id, title, created_by, created_at=None):
-    """Record that a platform owns content. Content already owned by another platform is refused.
+    """Record that a platform owns content. Content of another platform is refused, unless both belong to
+    the same organisation (then only the title is updated; the first owner stays). New content gets the
+    platform's organisation.
     created_at: when the content was made on the H5P server (naive UTC), for content made before it was
     assigned; without it a new row gets the current time."""
     dated = {'created_at': created_at} if created_at else {}
     with engine.begin() as conn:
+        org = _platform_org(conn, platform_id)
         owner = _row(conn.execute(select(contents).where(contents.c.content_id == content_id)))
-        if owner and owner['platform_id'] != platform_id:
+        if owner and not _shared(owner, platform_id, org):
             return False
         if owner:
             conn.execute(update(contents).where(contents.c.content_id == content_id).values(title=title, **dated))
         else:
             conn.execute(insert(contents).values(
-                content_id=content_id, platform_id=platform_id, title=title, created_by=created_by, **dated))
+                content_id=content_id, platform_id=platform_id, title=title, created_by=created_by, org=org, **dated))
         return True
 
 
+def add_org_contents(org, platform_id, items):
+    """Record the content an organisation has on the H5P server, so its platforms share it.
+    items: dicts with id, title and created_at (naive UTC or None). Content not known yet gets platform_id as
+    its owner; known content without an organisation gets this one. Returns how many rows were added or changed."""
+    changed = 0
+    with engine.begin() as conn:
+        for item in items:
+            row = _row(conn.execute(select(contents).where(contents.c.content_id == str(item['id']))))
+            if not row:
+                dated = {'created_at': item['created_at']} if item.get('created_at') else {}
+                conn.execute(insert(contents).values(content_id=str(item['id']), platform_id=platform_id,
+                                                     title=item.get('title'), created_by='admin', org=org, **dated))
+                changed += 1
+            elif row['org'] is None:
+                conn.execute(update(contents).where(contents.c.content_id == row['content_id']).values(org=org))
+                changed += 1
+    return changed
+
+
 def platform_contents(platform_id):
-    query = select(contents).where(contents.c.platform_id == platform_id).order_by(contents.c.created_at.desc())
+    """The content a platform may use: its own, and that of its organisation."""
     with engine.connect() as conn:
+        org = _platform_org(conn, platform_id)
+        mine = contents.c.platform_id == platform_id
+        query = select(contents).where(or_(mine, contents.c.org == org) if org else mine) \
+            .order_by(contents.c.created_at.desc())
         return [dict(r) for r in conn.execute(query).mappings()]
 
 
@@ -215,6 +268,14 @@ def content_owner(content_id):
     with engine.connect() as conn:
         row = _row(conn.execute(select(contents.c.platform_id).where(contents.c.content_id == content_id)))
     return row['platform_id'] if row else None
+
+
+def may_edit(content_id, platform_id):
+    """Whether a platform's teachers may use and edit this content: their platform owns it, or it belongs to
+    the platform's organisation."""
+    with engine.connect() as conn:
+        row = _row(conn.execute(select(contents).where(contents.c.content_id == content_id)))
+        return bool(row) and _shared(row, platform_id, _platform_org(conn, platform_id))
 
 
 # --- Content of an activity (without Deep Linking) ---------------------------------

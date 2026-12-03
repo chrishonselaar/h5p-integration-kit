@@ -15,7 +15,7 @@ Run:
     python app.py
 
 Settings (environment variables, see README.md): APP_URL, H5P_SERVER, H5P_TOOL_SECRET,
-H5P_API_TOKEN, H5P_ORG, DATABASE_URL, SECRET_KEY, LTI_REGISTRATION_KEY, LTI_TOOL_NAME, LTI_KEY_DIR, HOST, PORT.
+H5P_API_TOKEN, H5P_ORG, DATABASE_URL, SECRET_KEY, LTI_REGISTRATION_KEY, LTI_REGISTRATION_ORG, LTI_TOOL_NAME, LTI_KEY_DIR, HOST, PORT.
 """
 
 import base64
@@ -54,10 +54,14 @@ H5P_SERVER = os.environ.get('H5P_SERVER', 'http://localhost:3000').rstrip('/')
 H5P_TOOL_SECRET = os.environ.get('H5P_TOOL_SECRET', '')
 # The organisation this tool's LMSes belong to on the H5P server (e.g. its slide library); sent in editor tickets
 H5P_ORG = os.environ.get('H5P_ORG', '')
-# The H5P server's admin password, for server-to-server calls (assign-content command)
+# The H5P server's admin password, for server-to-server calls (assign-content, join-org, registration)
 H5P_API_TOKEN = os.environ.get('H5P_API_TOKEN', '')
 # When set, Dynamic Registration needs ?key=<this> in the registration URL
 LTI_REGISTRATION_KEY = os.environ.get('LTI_REGISTRATION_KEY', '')
+# An LMS that registers with that key joins this organisation of the H5P server (usually the same as H5P_ORG):
+# its teachers see and edit all of the organisation's content, together with the organisation's other LMSes,
+# straight after registering. Needs LTI_REGISTRATION_KEY (else anyone could join) and H5P_API_TOKEN.
+LTI_REGISTRATION_ORG = os.environ.get('LTI_REGISTRATION_ORG', '') if LTI_REGISTRATION_KEY else ''
 # The name teachers see in the LMS's activity chooser. Not plain "H5P": Moodle has a core activity
 # with that name.
 LTI_TOOL_NAME = os.environ.get('LTI_TOOL_NAME', 'H5P (hosted)')
@@ -246,9 +250,8 @@ def launch_data(launch_id):
 
 
 def may_use_content(content_id, platform_id):
-    """Content belongs to this platform, or to no platform yet (added by the H5P server admin)."""
-    owner = store.content_owner(content_id)
-    return owner is None or owner == platform_id
+    """Content belongs to this platform or its organisation, or to no platform yet (added by the H5P server admin)."""
+    return store.content_owner(content_id) is None or store.may_edit(content_id, platform_id)
 
 
 def h5p_origin():
@@ -337,7 +340,7 @@ def render_activity(launch, data):
     content_id = launch['h5p_content_id']
     teacher = bool(launch['is_instructor'])
     return render_player(launch['launch_id'], content_id,
-                         teacher_can_edit=teacher and store.content_owner(content_id) == launch['platform_id'],
+                         teacher_can_edit=teacher and store.may_edit(content_id, launch['platform_id']),
                          teacher_can_choose=teacher and bool(launch['resource_link_id']) and not custom_content_id(data))
 
 
@@ -409,7 +412,7 @@ def use_for_activity():
     if custom_content_id(launch_data(launch['launch_id'])):
         abort(400, "This activity's custom parameter h5p_content_id sets its content. Change it there.")
     content_id = request.form.get('content_id', '')
-    if store.content_owner(content_id) != launch['platform_id']:
+    if not store.may_edit(content_id, launch['platform_id']):
         abort(403, 'This content does not belong to your organisation.')
     store.set_activity_content(launch['platform_id'], launch['deployment_id'], launch['resource_link_id'],
                                content_id, launch['user_id'])
@@ -432,7 +435,7 @@ def open_editor():
     """Open the H5P editor (new content, or content of this platform) with a signed, short-lived ticket."""
     launch = current_launch(request.args.get('launch'), instructor=True)
     content_id = request.args.get('content')
-    if content_id and store.content_owner(content_id) != launch['platform_id']:
+    if content_id and not store.may_edit(content_id, launch['platform_id']):
         abort(403, 'You can only edit content of your own organisation.')
 
     jti = secrets.token_urlsafe(16)
@@ -589,6 +592,7 @@ def register_manually(form):
                                       values['auth_token_url'], values['key_set_url'], [values['deployment_id']])
     app.logger.warning('Platform %s (%s) registered by hand through the registration page',
                        platform_id, values['issuer'])
+    join_registration_org(platform_id)
     return []
 
 
@@ -659,7 +663,7 @@ def lti_register():
     registered = response.json()
     tool_config = registered.get('https://purl.imsglobal.org/spec/lti-tool-configuration', {})
     deployment_id = tool_config.get('deployment_id')
-    store.save_platform(
+    platform_id = store.save_platform(
         issuer, registered['client_id'],
         auth_login_url=platform_config['authorization_endpoint'],
         auth_token_url=platform_config['token_endpoint'],
@@ -669,7 +673,41 @@ def lti_register():
         .get('product_family_code'),
         auth_audience=platform_config.get('authorization_server'),
     )
+    join_registration_org(platform_id)
     return render_template('registered.html', issuer=issuer)
+
+
+def org_items(org):
+    """The organisation's content on the H5P server: dicts with id, title and created_at (naive UTC)."""
+    headers = {'Authorization': f'Bearer {H5P_API_TOKEN}'} if H5P_API_TOKEN else {}
+    response = requests.get(f'{H5P_SERVER}/api/content', params={'org': org}, headers=headers, timeout=60)
+    response.raise_for_status()
+    return [{'id': str(c['id']), 'title': c.get('title'), 'created_at': utc_naive(c.get('created'))}
+            for c in response.json().get('content', []) if c.get('org') == org]
+
+
+def join_org(platform_id, org):
+    """Put a platform in an organisation and record the organisation's content, so the platform shares it.
+    Returns how many content rows were added or changed."""
+    store.set_platform_org(platform_id, org)
+    return store.add_org_contents(org, platform_id, org_items(org))
+
+
+def join_registration_org(platform_id):
+    """After registration with the key: the LMS joins LTI_REGISTRATION_ORG. A failure to reach the H5P server
+    does not undo the registration: the LMS then sees the content already recorded, and `flask join-org`
+    adds the rest."""
+    if not LTI_REGISTRATION_ORG:
+        return
+    store.set_platform_org(platform_id, LTI_REGISTRATION_ORG)
+    try:
+        added = join_org(platform_id, LTI_REGISTRATION_ORG)
+        app.logger.warning('Platform %s joined organisation %s (%s content rows added or changed)',
+                           platform_id, LTI_REGISTRATION_ORG, added)
+    except Exception as error:
+        app.logger.error('Platform %s joined organisation %s, but its content list failed: %s. '
+                         'Run: flask join-org %s %s', platform_id, LTI_REGISTRATION_ORG, error,
+                         platform_id, LTI_REGISTRATION_ORG)
 
 
 def registration_link(key):
@@ -754,6 +792,18 @@ def assign_content_command(content_id, platform_id):
     if not store.claim_content(content_id, platform_id, meta.get('title'), 'admin', created_at=utc_naive(meta.get('created'))):
         raise click.ClickException('That content belongs to another platform.')
     click.echo(f'Content {content_id} now belongs to platform {platform_id}.')
+
+
+@app.cli.command('join-org')
+@click.argument('platform_id', type=int)
+@click.argument('org')
+def join_org_command(platform_id, org):
+    """Put a platform in an organisation of the H5P server: its teachers then see and edit all of that
+    organisation's content, with the organisation's other platforms. Run it again to add content imported since."""
+    if not store.get_platform(platform_id):
+        raise click.ClickException(f'No platform {platform_id}.')
+    added = join_org(platform_id, org)
+    click.echo(f'Platform {platform_id} is in organisation {org}; {added} content rows added or changed.')
 
 
 @app.cli.command('purge')

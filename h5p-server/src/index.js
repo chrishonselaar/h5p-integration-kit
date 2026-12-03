@@ -20,7 +20,7 @@ import { readFileSync, writeFileSync } from 'fs';
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { BlockList } from 'net';
 import * as H5P from '@lumieducation/h5p-server';
-import { loadAccounts, contentOrgMap } from './accounts.js';
+import { loadAccounts, contentOrgMap, forgetContentOrg } from './accounts.js';
 import { adjustContentTypeList, featuredTypes } from './content-type-list.js';
 import { createRequire } from 'module';
 
@@ -846,10 +846,16 @@ async function addErrorHandlers() {
 // Content Management API
 // ============================================================================
 
-// List all content
+// List all content, with its organisation (content-orgs.json) and when it was made. ?org=<org> lists only that
+// organisation's content: an LTI tool fetches it when an LMS of that organisation registers. Deleted content is
+// never listed, even if content-orgs.json still names it.
+const listedOrgs = contentOrgMap(H5P_DATA_PATH);
 app.get('/api/content', async (req, res) => {
     try {
-        const contentIds = await h5pEditor.contentManager.listContent();
+        const orgs = listedOrgs();
+        const wanted = typeof req.query.org === 'string' ? req.query.org : null;
+        const contentIds = (await h5pEditor.contentManager.listContent())
+            .filter((id) => wanted === null || orgs[id] === wanted);
         const contentList = await Promise.all(
             contentIds.map(async (id) => {
                 try {
@@ -858,7 +864,9 @@ app.get('/api/content', async (req, res) => {
                         id,
                         title: metadata.title || 'Untitled',
                         mainLibrary: metadata.mainLibrary,
-                        embedTypes: metadata.embedTypes
+                        embedTypes: metadata.embedTypes,
+                        org: orgs[id] || null,
+                        created: await contentCreated(id)
                     };
                 } catch {
                     return { id, title: 'Unknown', error: true };
@@ -901,6 +909,7 @@ async function contentCreated(contentId) {
 app.delete('/api/content/:contentId', async (req, res) => {
     try {
         await h5pEditor.contentManager.deleteContent(req.params.contentId, createUser(req));
+        forgetContentOrg(H5P_DATA_PATH, req.params.contentId);
         res.json({ success: true });
     } catch (error) {
         res.status(500).json({ error: error.message });

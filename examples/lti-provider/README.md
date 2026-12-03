@@ -53,11 +53,12 @@ gunicorn --preload -w 4 -b 0.0.0.0:5001 app:app
 | `APP_URL` | `http://localhost:5001` | The tool's public URL. The LMS stores it at registration, so choose it before you register |
 | `H5P_SERVER` | `http://localhost:3000` | The H5P server as the browser sees it (player and editor) |
 | `H5P_TOOL_SECRET` | *(unset)* | The same secret as the H5P server's `H5P_TOOL_SECRET`. The tool signs editor tickets with it, so teachers can create and edit content on a protected H5P server. Unset only works with an open (development) H5P server |
-| `H5P_API_TOKEN` | *(unset)* | The H5P server's admin password, for the `assign-content` command |
+| `H5P_API_TOKEN` | *(unset)* | The H5P server's admin password, for the `assign-content` and `join-org` commands and for `LTI_REGISTRATION_ORG` |
 | `H5P_ORG` | *(unset)* | The organisation these LMSes belong to on the H5P server (the H5P server's `H5P_ACCOUNTS` organisations). Sent in editor tickets, so plugins such as a slide library show that organisation's files in the editor |
 | `DATABASE_URL` | `sqlite:///lti_data.db` | `postgresql+psycopg://user:password@host/db` for PostgreSQL. Tables are created on start |
 | `SECRET_KEY` | *(a fixed development value)* | Signs the session cookie and form tokens. **Set a long random value in production** |
 | `LTI_REGISTRATION_KEY` | *(unset)* | When set, the registration URL only works with `?key=<value>`, so only LMSes you gave the key to can connect |
+| `LTI_REGISTRATION_ORG` | *(unset)* | An organisation on the H5P server (usually the same as `H5P_ORG`). An LMS that registers with the key joins it: its teachers can use and edit all of that organisation's content straight away, together with the organisation's other LMSes. Only works with `LTI_REGISTRATION_KEY` set (otherwise anyone could join) and needs `H5P_API_TOKEN` |
 | `LTI_TOOL_NAME` | `H5P (hosted)` | The tool's name in the LMS (activity chooser). Not plain "H5P": Moodle has a core activity with that name |
 | `LTI_REGISTER_TITLE`, `LTI_REGISTER_INTRO` | *(generic)* | Heading and first paragraph of the registration page that an LMS admin opens from the registration link. Say what they connect to, e.g. `Connect aNewSpring to the Example University H5P test environment`. Unset: "Connect your LMS to" the tool name |
 | `LTI_KEY_DIR` | the tool's folder | Where `private.key` and `public.key` are kept (created there on first start). Back this up: a new key pair means every LMS has to fetch the new public key |
@@ -85,7 +86,7 @@ six values the LMS then shows (issuer, client ID, deployment ID, authentication 
 URL, public keyset URL). The tool checks the keyset URL before it saves, and refuses an LMS (issuer +
 client ID) that is already connected, so the form cannot change an existing connection. Set
 `LTI_REGISTRATION_KEY` on a public tool: without it, anyone can connect an LMS. The LMS starts with no
-content; give it existing content with `assign-content`.
+content; give it existing content with `assign-content`, or set `LTI_REGISTRATION_ORG` (see *Organisations*).
 
 Or from the command line, with the values from `APP_URL/lti/config`:
 
@@ -126,6 +127,15 @@ LMS ──(OIDC login, signed launch)──▶ /lti/login, /lti/launch
   platform with `flask --app app assign-content <content_id> <platform_id>`. The content list then shows the
   date the content was made on the H5P server, not the date it was assigned; run the command again to
   refresh title and date.
+- **Organisations.** A platform can belong to an organisation of the H5P server (the organisations in its
+  `content-orgs.json`). All platforms of an organisation share its content: each sees it in the picker and
+  may edit it, and content a teacher makes there belongs to the organisation too. A change made from one
+  LMS therefore shows in the others, because it is the same content. With `LTI_REGISTRATION_ORG` set,
+  an LMS that registers with the key joins that organisation, and the tool fetches the organisation's
+  content list from the H5P server (`GET /api/content?org=<org>`). Put an LMS that is already connected
+  in an organisation with `flask --app app join-org <platform_id> <org>`; run it again to add content
+  imported on the H5P server since. If the H5P server cannot be reached during registration, the LMS is
+  still connected and in the organisation; it sees the content recorded so far until you run `join-org`.
 - **Content per activity.** Without Deep Linking, only a teacher launch from the activity itself
   can set its content (`/lti/activity-content`, form token bound to the launch, content of the
   teacher's own LMS). The key is platform + deployment + resource link, so the same activity id
@@ -152,6 +162,7 @@ LMS ──(OIDC login, signed launch)──▶ /lti/login, /lti/launch
 flask --app app list-platforms
 flask --app app add-platform ...           # see above
 flask --app app assign-content <content_id> <platform_id>
+flask --app app join-org <platform_id> <org>   # share an organisation's content with an LMS
 flask --app app retry-grades               # e.g. from cron every 15 minutes
 flask --app app purge --days 400           # delete launches and scores older than 400 days
 ```

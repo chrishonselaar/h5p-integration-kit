@@ -24,9 +24,9 @@ This server wraps those libraries into a **complete HTTP service** with:
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /api/content` | List all content with metadata |
+| `GET /api/content` | List all content with metadata, its organisation (`org`) and when it was made (`created`). `?org=<org>` lists one organisation's content |
 | `GET /api/content/:id` | Get single content metadata |
-| `DELETE /api/content/:id` | Delete content |
+| `DELETE /api/content/:id` | Delete content (and its line in `content-orgs.json`) |
 | `GET /api/content-types` | List available H5P content types |
 | `POST /api/import[?contentId=<id>]` | Import an `.h5p` package (multipart field `file`): installs or updates its libraries and stores the content. With `contentId` the content gets that id and replaces an existing item with the same id, so a re-import keeps its URL |
 

@@ -72,6 +72,19 @@ export function contentOrgMap(dataPath) {
     };
 }
 
+// Deleted content: drop it from content-orgs.json, so lists of an organisation's content don't name it
+export function forgetContentOrg(dataPath, contentId) {
+    const orgFile = path.join(dataPath, 'content-orgs.json');
+    try {
+        const orgs = JSON.parse(readFileSync(orgFile, 'utf8'));
+        if (!(String(contentId) in orgs)) return;
+        delete orgs[String(contentId)];
+        writeFileSync(orgFile, JSON.stringify(orgs, null, 1));
+    } catch (e) {
+        if (e.code !== 'ENOENT') console.error('content-orgs.json not updated:', e.message);
+    }
+}
+
 export function loadAccounts({ file, dataPath, secret, adminUser }) {
     const list = JSON.parse(readFileSync(file, 'utf8'));
     validate(list, adminUser);
